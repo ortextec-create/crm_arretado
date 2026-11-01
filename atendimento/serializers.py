@@ -3,7 +3,7 @@ from rest_framework import serializers
 from empresas.models import Empresa
 
 from .models import (
-    ConfiguracaoAtendimento, ConfiguracaoExtensao, MensagemChat, ModeloMensagemChat,
+    ConfiguracaoAtendimento, ConfiguracaoExtensao, ConversaChat, MensagemChat, ModeloMensagemChat,
     TelefoneAlertaAtendimento, TokenExtensao,
 )
 
@@ -98,3 +98,21 @@ class TelefoneAlertaAtendimentoSerializer(serializers.ModelSerializer):
     class Meta:
         model = TelefoneAlertaAtendimento
         fields = ['id', 'numero', 'nome', 'ativo', 'criado_em']
+
+
+class ConversaChatSerializer(serializers.ModelSerializer):
+    display_id = serializers.CharField(source='pedido.display_id', read_only=True)
+    cliente_nome = serializers.CharField(source='pedido.cliente_nome', read_only=True)
+    pedido_status = serializers.CharField(source='pedido.status', read_only=True)
+    ultima_texto = serializers.CharField(read_only=True, default='')
+    ultima_direcao = serializers.CharField(read_only=True, default='')
+    ultima_origem = serializers.CharField(read_only=True, default='')
+    ultima_em = serializers.DateTimeField(read_only=True, default=None)
+
+    class Meta:
+        model = ConversaChat
+        fields = [
+            'id', 'pedido', 'display_id', 'cliente_nome', 'pedido_status', 'modo', 'aguardando_humano',
+            'ultima_entrada_em', 'ultima_texto', 'ultima_direcao', 'ultima_origem', 'ultima_em',
+        ]
+        read_only_fields = fields

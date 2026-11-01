@@ -2,7 +2,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
@@ -23,11 +23,12 @@ from usuarios.permissions import IsAdminRole
 from .authentication import TokenExtensaoAuthentication, TokenExtensaoValido
 from .models import (
     ERROS_REPETIVEIS, INTERVALOS_NOVA_TENTATIVA_SEGUNDOS, ConfiguracaoAtendimento, ConfiguracaoExtensao,
-    MensagemChat, ModeloMensagemChat, TelefoneAlertaAtendimento, TokenExtensao,
+    ConversaChat, MensagemChat, ModeloMensagemChat, TelefoneAlertaAtendimento, TokenExtensao,
 )
+from .conversa import limpar_baloes, registrar_baloes, resolver_pedido
 from .render import renderizar
 from .serializers import (
-    ConfiguracaoAtendimentoSerializer, ConfiguracaoExtensaoSerializer, MensagemChatSerializer,
+    ConfiguracaoAtendimentoSerializer, ConfiguracaoExtensaoSerializer, ConversaChatSerializer, MensagemChatSerializer,
     MensagemManualSerializer, ModeloMensagemChatSerializer, PreviewSerializer,
     TelefoneAlertaAtendimentoSerializer, TokenExtensaoSerializer,
 )
@@ -84,6 +85,10 @@ class ExtensaoConfigView(ExtensaoBaseView):
     def get(self, request):
         cfg = ConfiguracaoExtensao.get()
         return Response({
+            # Sem nenhuma empresa do token com a leitura ligada, a extensão não abre conversa nenhuma.
+            'leitura_ativa': ConfiguracaoAtendimento.objects.filter(
+                empresa__in=request.auth.empresas.all(), leitura_chat_ativa=True,
+            ).exists(),
             'intervalo_segundos': cfg.intervalo_segundos,
             'pausa_interacao_segundos': cfg.pausa_interacao_segundos,
             'seletores': cfg.seletores,
@@ -103,6 +108,13 @@ class ExtensaoHeartbeatView(ExtensaoBaseView):
             'seletores_ok': d.get('seletores_ok') if isinstance(d.get('seletores_ok'), dict) else {},
             'url': str(d.get('url', ''))[:300],
         }
+        leitura = d.get('leitura')
+        if isinstance(leitura, dict):  # resultado da última tentativa de leitura (nunca vira falha de fila)
+            token.ultimo_diagnostico['leitura'] = {
+                'ok': bool(leitura.get('ok')),
+                'erro': str(leitura.get('erro') or '')[:80],
+                'em': str(leitura.get('em') or '')[:40],
+            }
         token.save(update_fields=['ultimo_heartbeat', 'versao_extensao', 'ultimo_diagnostico'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -138,6 +150,25 @@ class ExtensaoReservarView(ExtensaoBaseView):
             'id': msg.id, 'display_id': msg.pedido.display_id,
             'ifood_order_id': msg.pedido.ifood_order_id, 'texto': msg.texto, 'empresa_nome': msg.empresa.nome,
         })
+
+
+class ExtensaoMensagensRecebidasView(ExtensaoBaseView):
+    """Só grava e responde 204 — nenhuma chamada de IA dentro do request da extensão."""
+
+    def post(self, request):
+        d = request.data
+        display_id = str(d.get('display_id') or '').strip()
+        baloes = limpar_baloes(d.get('mensagens'))
+        if not display_id or baloes is None:
+            return Response({'detail': 'Informe display_id e ao menos uma mensagem válida.'}, status=400)
+        empresas_ids = list(request.auth.empresas.values_list('id', flat=True))
+        pedido = resolver_pedido(display_id, empresas_ids)
+        if pedido is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)  # pedido fora da janela/do token: nada a gravar
+        if not ConfiguracaoAtendimento.get(pedido.empresa).leitura_chat_ativa:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        registrar_baloes(pedido, baloes)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 def _pode_tentar_de_novo(msg, agora):
@@ -283,6 +314,8 @@ class MensagemChatViewSet(CrmAuthMixin, mixins.ListModelMixin, viewsets.GenericV
         msg = enfileirar(pedido, 'manual', origem='manual', texto=ser.validated_data['texto'], autor=request.user)
         if msg is None:
             return Response({'detail': 'Não foi possível enfileirar a mensagem.'}, status=500)
+        # a equipe respondeu pelo CRM: a conversa deixa de aguardar humano
+        ConversaChat.objects.filter(pedido=pedido).update(aguardando_humano=False)
         return Response(MensagemChatSerializer(msg).data, status=201)
 
     @action(detail=True, methods=['post'], url_path='cancelar')
@@ -308,6 +341,42 @@ class MensagemChatViewSet(CrmAuthMixin, mixins.ListModelMixin, viewsets.GenericV
         return Response(MensagemChatSerializer(nova).data, status=201)
 
 
+class ConversaChatViewSet(CrmAuthMixin, mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Sem DELETE/PUT/PATCH — o único estado editável é devolver a conversa para o bot."""
+    serializer_class = ConversaChatSerializer
+
+    def get_queryset(self):
+        empresa = _empresa_validada(self.request)
+        ultima = MensagemChat.objects.filter(pedido=OuterRef('pedido')).order_by('-criado_em', '-id')
+        qs = (
+            ConversaChat.objects.filter(empresa=empresa).select_related('pedido')
+            .annotate(
+                ultima_texto=Subquery(ultima.values('texto')[:1]),
+                ultima_direcao=Subquery(ultima.values('direcao')[:1]),
+                ultima_origem=Subquery(ultima.values('origem')[:1]),
+                ultima_em=Subquery(ultima.values('criado_em')[:1]),
+            )
+        )
+        p = self.request.query_params
+        if p.get('aguardando_humano') in ('1', 'true'):
+            qs = qs.filter(aguardando_humano=True)
+        if p.get('modo') in ('bot', 'humano'):
+            qs = qs.filter(modo=p['modo'])
+        return qs.order_by('-aguardando_humano', '-ultima_em', '-id')
+
+    @action(detail=True, methods=['post'], url_path='devolver')
+    def devolver(self, request, pk=None):
+        conversa = self.get_object()
+        antes = {'modo': conversa.modo, 'aguardando_humano': conversa.aguardando_humano}
+        conversa.modo = 'bot'
+        conversa.aguardando_humano = False
+        conversa.save(update_fields=['modo', 'aguardando_humano', 'atualizado_em'])
+        registrar(request.user, LogAuditoria.ACAO_CONVERSA_DEVOLVIDA_BOT,
+                  detalhes={'pedido': conversa.pedido_id, 'display_id': conversa.pedido.display_id, 'antes': antes},
+                  request=request)
+        return Response(self.get_serializer(self.get_queryset().get(pk=conversa.pk)).data)
+
+
 class StatusExtensaoView(CrmAuthMixin, APIView):
     def get(self, request):
         empresa = _empresa_validada(request)
@@ -322,6 +391,7 @@ class StatusExtensaoView(CrmAuthMixin, APIView):
             'online': online, 'ultimo_heartbeat': t.ultimo_heartbeat, 'versao': t.versao_extensao,
             'aba_visivel': (t.ultimo_diagnostico or {}).get('aba_visivel', True),
             'seletores_ok': (t.ultimo_diagnostico or {}).get('seletores_ok', {}),
+            'leitura': (t.ultimo_diagnostico or {}).get('leitura'),
             # sequência de rota_nao_abriu = sinal de que o iFood mudou a rota do Gestor
             'falhas_rota_recentes': MensagemChat.objects.filter(
                 empresa=empresa, status='falha', erro='rota_nao_abriu',

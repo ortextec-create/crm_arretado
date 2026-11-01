@@ -6,6 +6,10 @@
  * escreve, envia e reporta. Toda a rede passa pelo background (CORS).
  *
  * Entrega no máximo uma vez: qualquer dúvida vira falha/incerta, nunca reenvio automático.
+ *
+ * Leitura (Fase 5A, só com `leitura_ativa` vindo do CRM): quando a fila de envio está vazia e o Gestor
+ * mostra mensagens não lidas, abre UMA conversa por ciclo, lê os últimos balões e manda ao CRM.
+ * Envio sempre tem prioridade. Falha de leitura vai no heartbeat, nunca vira falha de fila.
  */
 (() => {
   if (window.__ORTEX_CHAT__) return;
@@ -35,6 +39,12 @@
   };
 
   const CFG = { intervalo_segundos: 5, pausa_interacao_segundos: 15 };
+  const LEITURA = window.ORTEX_LEITURA;
+  const LEITURA_BACKOFF_MS = 60_000; // depois de uma leitura que falhou, espera antes de tentar de novo
+  const BALOES_POR_LEITURA = 10;
+  let leituraAtiva = false;           // CRM: alguma empresa do token com `leitura_chat_ativa`
+  let leituraBackoffAte = 0;
+  let ultimaLeitura = null;           // {ok, erro, em} — vai no heartbeat
   const HEARTBEAT_MS = 30_000;
   const CONFIG_MS = 5 * 60_000;
 
@@ -190,8 +200,8 @@
     if (!input.el) { passos.push('rota: campo de mensagem não apareceu'); throw new FluxoErro('rota_nao_abriu'); }
   }
 
-  /** Reserva: painel "Conversas" → h2 "#NNNN" na lista virtual. Só acha pedido que já tem conversa. */
-  async function abrirPelaLista(displayId, passos) {
+  /** Abre o painel "Conversas" e devolve o elemento do título. */
+  async function abrirPainel(passos) {
     const botao = queryFirst('chatToggleButton');
     if (!botao.el) { passos.push('lista: botão de conversas não encontrado'); throw new FluxoErro('painel_nao_abriu'); }
     botao.el.click();
@@ -199,7 +209,27 @@
     const titulo = await waitUntil(tituloPainel, T.abrirPainel);
     if (!titulo) { passos.push('lista: título "Conversas" não apareceu'); throw new FluxoErro('painel_nao_abriu'); }
     passos.push('lista: painel aberto');
+    return titulo;
+  }
 
+  /** Rolagem da lista do painel: sobe do título até um ancestral com a área rolável visível. */
+  function scrollDoPainel(titulo) {
+    let no = titulo; let scroll = null;
+    for (let i = 0; i < 10 && no.parentElement && !scroll; i++) {
+      no = no.parentElement;
+      scroll = queryAll('conversationListScroll', no).els.find((s) => isVisible(s) && s.scrollHeight > s.clientHeight) || null;
+    }
+    return scroll;
+  }
+
+  /** Reserva: painel "Conversas" → h2 "#NNNN" na lista virtual. Só acha pedido que já tem conversa. */
+  async function abrirPelaLista(displayId, passos) {
+    const titulo = await abrirPainel(passos);
+    await abrirItemDaLista(displayId, titulo, passos);
+  }
+
+  /** Com o painel aberto: acha o item "#NNNN" (rolando a lista virtual, se preciso), clica e espera a conversa. */
+  async function abrirItemDaLista(displayId, titulo, passos) {
     const alvo = `#${displayId}`;
     const acharItem = () => {
       for (const e of queryAll('conversationOrderNumber').els) {
@@ -216,11 +246,7 @@
 
     let item = await waitUntil(acharItem, T.abrirPainel);
     if (!item) {
-      let no = titulo; let scroll = null;
-      for (let i = 0; i < 10 && no.parentElement && !scroll; i++) {
-        no = no.parentElement;
-        scroll = queryAll('conversationListScroll', no).els.find((s) => isVisible(s) && s.scrollHeight > s.clientHeight) || null;
-      }
+      const scroll = scrollDoPainel(titulo);
       if (scroll) {
         scroll.scrollTop = 0;
         for (let i = 0; i < 15 && !item; i++) {
@@ -324,6 +350,107 @@
     }
   }
 
+  // ── Leitura de mensagens do cliente (Fase 5A) ─────────────────────────────
+
+  /** Itens visíveis da lista de conversas: [{numero, contador}] na ordem da tela. */
+  function itensVisiveis() {
+    const r = [];
+    for (const e of queryAll('conversationOrderNumber').els) {
+      const n = numeroDeRotulo(e.textContent);
+      if (!n || e.textContent.trim() !== `#${n}` || !isVisible(e)) continue;
+      const item = itemDaLista(e);
+      r.push({ numero: n, contador: item ? LEITURA.contadorDoItem(item) : 0 });
+    }
+    return r;
+  }
+
+  /**
+   * Rola a lista virtual do topo até somar `total` nos contadores ou chegar ao fim.
+   * Devolve o número (#NNNN) do primeiro item com contador > 0, ou null.
+   */
+  async function varrerNaoLidas(titulo, total, passos) {
+    const vistos = new Map(); // numero → contador, em ordem de aparição (topo primeiro)
+    const scroll = scrollDoPainel(titulo);
+    if (scroll) { scroll.scrollTop = 0; await sleep(T.scrollPasso); }
+    let soma = 0;
+    for (let i = 0; i < 40; i++) {
+      checarInterrupcao();
+      for (const { numero, contador } of itensVisiveis()) if (contador > (vistos.get(numero) || 0) || !vistos.has(numero)) vistos.set(numero, contador);
+      soma = Array.from(vistos.values()).reduce((a, b) => a + b, 0);
+      if (soma >= total || !scroll) break;
+      const antes = scroll.scrollTop;
+      scroll.scrollTop += 250;
+      await sleep(T.scrollPasso);
+      if (scroll.scrollTop === antes) break; // fim da lista
+    }
+    passos.push(`leitura: ${vistos.size} conversa(s) na lista, ${soma} de ${total} não lida(s) contadas`);
+    for (const [numero, contador] of vistos) if (contador > 0) return numero;
+    return null;
+  }
+
+  const paneVisivel = () => queryAll('conversationPane').els.find(isVisible) || null;
+
+  async function enviarBaloes(displayId, mensagens) {
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      const r = await bg({ type: 'MENSAGENS_RECEBIDAS', display_id: displayId, mensagens });
+      if (r?.ok) return true;
+      await sleep(1000);
+    }
+    return false;
+  }
+
+  /**
+   * UMA conversa por chamada. Só roda com a fila de envio vazia (quem chama garante).
+   * Trava de conversa errada igual à do envio; interação humana aborta e fecha o painel.
+   */
+  async function lerUmaConversa() {
+    const botao = queryFirst('chatToggleButton').el;
+    const total = LEITURA.naoLidasDoLabel(botao && botao.getAttribute('aria-label'));
+    if (!total || Date.now() < leituraBackoffAte) return;
+
+    const passos = [];
+    const log = (p) => { LOG('leitura', p); passos.push(p); };
+    fluxoIniciadoEm = Date.now();
+    let resultado;
+    try {
+      await limparEstado();
+      checarInterrupcao();
+      const titulo = await abrirPainel({ push: log });
+      const alvo = await varrerNaoLidas(titulo, total, { push: log });
+      if (!alvo) throw new FluxoErro('sem_conversa_nao_lida');
+      await abrirItemDaLista(alvo, titulo, { push: log });
+
+      const aberto = await waitUntil(numeroDaConversaAberta, 2000);
+      if (!aberto) throw new FluxoErro('conversa_nao_identificada');
+      if (aberto !== alvo) { log(`ABORTADO: conversa aberta é #${aberto}, esperado #${alvo}`); throw new FluxoErro('conversa_errada'); }
+      log(`conferido: conversa #${aberto}`);
+
+      const pane = await waitUntil(() => {
+        const p = paneVisivel();
+        return p && LEITURA.baloes(p, { max: BALOES_POR_LEITURA }).length ? p : null;
+      }, 3000);
+      const mensagens = pane ? LEITURA.baloes(pane, { max: BALOES_POR_LEITURA }) : [];
+      checarInterrupcao();
+      if (!mensagens.length) log('conversa sem balões legíveis');
+      else if (!(await enviarBaloes(alvo, mensagens))) throw new FluxoErro('envio_falhou');
+      else log(`${mensagens.length} balão(ões) enviado(s) ao CRM`);
+      resultado = { ok: true, erro: '' };
+      leituraBackoffAte = 0;
+    } catch (e) {
+      const codigo = e instanceof FluxoErro ? e.codigo : 'excecao';
+      if (!(e instanceof FluxoErro)) LOG('exceção na leitura', e);
+      log(`erro: ${codigo}`);
+      resultado = { ok: false, erro: codigo };
+      // interrupção humana não é defeito: o ciclo já fica pausado por `humanoRecente()`
+      leituraBackoffAte = codigo === 'interrompido_por_usuario' ? 0 : Date.now() + LEITURA_BACKOFF_MS;
+    } finally {
+      fluxoIniciadoEm = 0;
+      await limparEstado();
+    }
+    ultimaLeitura = { ...resultado, em: new Date().toISOString() };
+    if (!resultado.ok) await heartbeat();
+  }
+
   // ── Heartbeat e diagnóstico leve ──────────────────────────────────────────
 
   /** Cada chave testada sem clicar em nada. Só inclui chaves que fazem sentido na tela atual. */
@@ -353,7 +480,7 @@
   async function heartbeat() {
     ultimoHeartbeat = Date.now();
     const ok = seletoresOk();
-    await bg({ type: 'HEARTBEAT', dados: { aba_ok: ok.chatToggleButton === true, aba_visivel: visivel(), seletores_ok: ok, url: location.href.split('?')[0] } });
+    await bg({ type: 'HEARTBEAT', dados: { aba_ok: ok.chatToggleButton === true, aba_visivel: visivel(), seletores_ok: ok, url: location.href.split('?')[0], ...(ultimaLeitura ? { leitura: ultimaLeitura } : {}) } });
     await bg({ type: 'ESTADO', ...nivelEstado(ok, humanoRecente()), visivel: visivel(), seletores_ok: ok });
   }
 
@@ -369,6 +496,7 @@
     if (d.tempos_ms && typeof d.tempos_ms === 'object') {
       for (const [k, v] of Object.entries(d.tempos_ms)) if (Number.isFinite(v) && v >= 0) T[k] = v;
     }
+    leituraAtiva = d.leitura_ativa === true;
     const novo = Number(d.intervalo_segundos) || CFG.intervalo_segundos;
     CFG.pausa_interacao_segundos = Number(d.pausa_interacao_segundos) || CFG.pausa_interacao_segundos;
     if (novo !== CFG.intervalo_segundos) { CFG.intervalo_segundos = novo; reiniciarRelogio(); }
@@ -401,10 +529,12 @@
       if (humanoRecente()) return;
 
       // Esvazia a fila em série: uma mensagem por vez, 2,5 s entre elas.
+      let filaVazia = false;
       for (;;) {
         if (humanoRecente()) return;
         const r = await bg({ type: 'RESERVAR' });
-        if (!r?.ok || r.status === 204 || !r.dados) return;
+        if (!r?.ok) return; // erro de rede/token: nada de ler
+        if (r.status === 204 || !r.dados) { filaVazia = true; break; }
         const m = r.dados;
         LOG('processando', m.id, `#${m.display_id}`);
         const res = await processar(m, ctx.modoSeguro);
@@ -413,6 +543,8 @@
         await heartbeat();
         await sleep(T.entreMensagens);
       }
+      // Envio tem prioridade: só lê quando reservar/ devolveu 204, no máximo UMA conversa por ciclo.
+      if (filaVazia && leituraAtiva && !humanoRecente()) await lerUmaConversa();
     } catch (e) {
       LOG('erro no ciclo', e);
     } finally {
@@ -450,7 +582,7 @@
   /** Item clicável da lista de conversas: ancestral com position:absolute do h2 "#NNNN". */
   function itemDaLista(h2) {
     for (let el = h2.parentElement; el && el !== document.body; el = el.parentElement) {
-      if (getComputedStyle(el).position === 'absolute') return el;
+      if ((el.style && el.style.position === 'absolute') || getComputedStyle(el).position === 'absolute') return el;
     }
     return null;
   }
@@ -509,6 +641,14 @@
       numeroConversaAberta: numeroDaConversaAberta(),
       painelConversasAberto: !!tituloPainel(),
       itensConversas: itensConversas(),
+      // Fase 5A (só leitura): o que a leitura veria agora, para validar no Gestor real
+      leitura: {
+        leituraAtivaNoCrm: leituraAtiva,
+        naoLidasTotal: LEITURA.naoLidasDoLabel((queryFirst('chatToggleButton').el || { getAttribute: () => '' }).getAttribute('aria-label')),
+        contadoresVisiveis: itensVisiveis(),
+        baloesConversaAberta: paneVisivel() ? LEITURA.baloes(paneVisivel(), { max: BALOES_POR_LEITURA }) : null,
+        ultimaLeitura,
+      },
       testIds: Array.from(testIds).sort(),
       botoesAriaLabel: Array.from(new Set(Array.from(document.querySelectorAll('button[aria-label]')).map((b) => resumo(b)['aria-label']))),
     };

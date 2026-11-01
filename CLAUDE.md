@@ -1,7 +1,7 @@
 # Arretado Doces — CRM Proprietário
 
 > Arquivo lido automaticamente pelo Claude Code em toda sessão.
-> Última atualização: 28/out/2026 — Atendimento iFood (chat via extensão de Chrome) com Fases 0-4 concluídas (Fase 2 aceita em 20/out, extensão 1.0.2), rodando no container `gestor-bot` com watchdog e alerta de extensão offline (28/out) (ver `ATENDIMENTO_IFOOD.md`); Cobrança ativa em prod (ver `COBRANCA.md`). O histórico de
+> Última atualização: 01/nov/2026 (Fase 5A: leitura de mensagens do cliente, ext. 1.0.6) · 28/out/2026 — Atendimento iFood (chat via extensão de Chrome) com Fases 0-4 concluídas (Fase 2 aceita em 20/out, extensão 1.0.2), rodando no container `gestor-bot` com watchdog e alerta de extensão offline (28/out) (ver `ATENDIMENTO_IFOOD.md`); Cobrança ativa em prod (ver `COBRANCA.md`). O histórico de
 > implementação de cada feature grande (fases, decisões, bugs encontrados, datas de deploy) vive nos specs
 > dedicados (`MULTIEMPRESA.md`, `FINANCEIRO.md`, `BRINDES_PERMUTAS.md`, `Contrato.md`, `FRETE.md`,
 > `backup.md`, `IFOOD_RECEITA_DASHBOARD.md`, `COBRANCA.md`, `ATENDIMENTO_IFOOD.md`) e na memória do Claude Code (`MEMORY.md` e
@@ -176,9 +176,12 @@ arretado/                        ← raiz Django
 │   ├── models.py                 ← ConfiguracaoAtendimento (1 por empresa, `get(empresa)`, `chat_ativo`
 │   │                                nasce False), ConfiguracaoExtensao (singleton — seletores/tempos
 │   │                                remotos da extensão), ModeloMensagemChat (1 por empresa+gatilho,
-│   │                                padrões em `modelos_padrao.py`, sem DELETE), MensagemChat (fila de
+│   │                                padrões em `modelos_padrao.py`, sem DELETE), ConversaChat (Fase 5A — modo bot/humano + `aguardando_humano` por pedido, sem DELETE), MensagemChat (fila de
 │   │                                saída + registro de entrada, sem DELETE; `UniqueConstraint` condicional
 │   │                                → 1 automática por gatilho por pedido), TokenExtensao (só SHA-256)
+│   ├── conversa.py               ← Fase 5A: `registrar_baloes()` grava as mensagens lidas pela extensão (dedup por
+│   │                                `hash_entrada`, eco das nossas saídas ignorado, equipe digitando → `ConversaChat`
+│   │                                `modo='humano'`). Só grava, nunca chama IA
 │   ├── servico.py                ← `enfileirar()` — ÚNICO ponto de criação de MensagemChat de saída
 │   ├── signals.py                ← post_save de PedidoIFood → só grava MensagemChat (nunca HTTP)
 │   ├── render.py                 ← `renderizar()` função pura, `str.replace`, snapshot na criação
@@ -187,7 +190,8 @@ arretado/                        ← raiz Django
 │   │                                da equipe se a extensão ficar offline com trabalho pendente) · gerar_token_extensao
 │   └── views.py                  ← endpoints /extensao/ (config, heartbeat, fila/reservar, fila/{id}/resultado)
 │                                    + CRM (configuracao, modelos, mensagens, status-extensao, tokens)
-├── extensao-ifood-chat/          ← extensão Chrome MV3 (fora do Django, carregada sem compactação).
+├── extensao-ifood-chat/          ← extensão Chrome MV3 (v1.0.6, fora do Django, carregada sem compactação). `leitura.js`
+│                                    = funções puras da leitura de mensagens (Fase 5A), testes em `tests/` (`node --test`).
 │                                    background.js (toda a rede + aba designada + badge), content.js
 │                                    (relógio, fluxos de abrir conversa, trava de conversa errada),
 │                                    selectors.js (fallback), popup.* — ver README da pasta
@@ -385,8 +389,8 @@ arretado-crm/                    ← raiz React
     │   │                           mensagens especiais, config geral) · aceita deep-link
     │   │                           `location.state.openEventoId` (mesmo padrão do `openPedidoId`
     │   │                           do iFood em ClienteDetail.jsx) pra abrir a gaveta direto
-    │   ├── Atendimento.jsx      ← rota /atendimento, 4 abas: Fila (cancelar/reenviar), Mensagens (modelos
-    │   │                           com preview), Configuração (`chat_ativo`), Extensão (status, tokens, config
+    │   ├── Atendimento.jsx      ← rota /atendimento, 5 abas: Fila (cancelar/reenviar), Conversas (Fase 5A — histórico por pedido, "devolver para o bot"), Mensagens (modelos
+    │   │                           com preview), Configuração (`chat_ativo`, `leitura_chat_ativa`), Extensão (status, tokens, config
     │   │                           JSON só admin) · IFood.jsx ganha badge "Atrasado X min", seção Chat no
     │   │                           detalhe e `StatusExtensao` no topo
     │   ├── Locais.jsx           ← cadastro de LocalEvento
@@ -612,7 +616,7 @@ arretado-crm/                    ← raiz React
 | Multi-Empresa + Temas | Fases 0-5 de 6 (ver `MULTIEMPRESA.md`) | 🔄 Deployado 24/ago/2026 (v1.5.0) — falta só cadastrar a MANGAIO |
 | Brindes e Permutas | Campo `natureza` por item, 5 de 5 fases (ver `BRINDES_PERMUTAS.md`) | ✅ Concluída (v1.5.1) |
 | Remarcação e Adiamento de Eventos | Remarcar, adiar sem data, retomar, encerrar com acerto, aditivo de data, alertas (ver `ADIAMENTO.md`) | ✅ Deployado 14/out/2026 (v1.7.0) — falta só revisão jurídica da cláusula de adiamento |
-| Atendimento iFood (chat) | Mensagens por status/atraso no chat do pedido via extensão de Chrome, 6 fases (ver `ATENDIMENTO_IFOOD.md`) | 🔄 Fases 0-4 concluídas (cron `verificar_atrasos_ifood` ativo no crontab); Fase 2 (`extensao-ifood-chat/`, v1.0.2) aceita em 20/out; 5 (IA) e 6 pendentes. `chat_ativo` nasce desligado (estado em prod não conferido). Extensão roda no container `gestor-bot` (`infra/gestor-bot/`) com watchdog + alerta `verificar_extensao` (28/out) |
+| Atendimento iFood (chat) | Mensagens por status/atraso no chat do pedido via extensão de Chrome, 6 fases (ver `ATENDIMENTO_IFOOD.md`) | 🔄 Fase 5A (leitura das mensagens do cliente, sem IA) implementada em 01/nov (ext. 1.0.6, `ConversaChat`, aba Conversas; `leitura_chat_ativa` nasce desligada; **não deployada**). Fases 0-4 concluídas (cron `verificar_atrasos_ifood` ativo no crontab); Fase 2 (`extensao-ifood-chat/`, v1.0.2) aceita em 20/out; 5 (IA) e 6 pendentes. `chat_ativo` nasce desligado (estado em prod não conferido). Extensão roda no container `gestor-bot` (`infra/gestor-bot/`) com watchdog + alerta `verificar_extensao` (28/out) |
 | Cobrança de Eventos | Régua automática de WhatsApp + ligações da equipe, 7 de 7 fases (ver `COBRANCA.md`) | ✅ Deployada e ativa em prod (`ativo_desde` 09/out/2026, crontab `30 9 * * *`, 3 envios reais até 17/out) |
 
 ---
@@ -834,6 +838,7 @@ GET                   /api/v1/empresas/branding-login/   ← AllowAny
 # Extensão — TokenExtensaoAuthentication (header X-Extensao-Token), sem login de usuário
 GET  /api/v1/atendimento/extensao/config/                 ← {intervalo_segundos, pausa_interacao_segundos, seletores, tempos_ms}
 POST /api/v1/atendimento/extensao/heartbeat/              ← {versao, aba_ok, aba_visivel, seletores_ok, url} · 204
+POST /api/v1/atendimento/extensao/mensagens-recebidas/    ← {display_id, mensagens:[{autor cliente|loja|sistema, texto, horario}]} · só grava, 204 · ignora empresa com `leitura_chat_ativa` desligada
 POST /api/v1/atendimento/extensao/fila/reservar/          ← 200 {id, display_id, ifood_order_id, texto, empresa_nome} | 204 · uma por chamada
 POST /api/v1/atendimento/extensao/fila/{id}/resultado/    ← {ok, passos, erro} · 409 se não estiver 'enviando'
 # CRM — TokenAuthentication + IsAuthenticated, aceitam ?empresa=<id>
@@ -845,6 +850,8 @@ GET              /api/v1/atendimento/mensagens/                  ← filtros: pe
 POST             /api/v1/atendimento/mensagens/manual/           ← {pedido, texto} · 400 se pedido encerrado há +24h
 POST             /api/v1/atendimento/mensagens/{id}/cancelar/    ← só pendente/sugerida
 POST             /api/v1/atendimento/mensagens/{id}/reenviar/    ← só falha/incerta/expirada → cria NOVA manual
+GET              /api/v1/atendimento/conversas/                  ← aguardando_humano primeiro · ?aguardando_humano=1, ?modo=
+POST             /api/v1/atendimento/conversas/{id}/devolver/    ← volta pro bot · audita conversa_devolvida_bot · sem PATCH/DELETE
 GET              /api/v1/atendimento/status-extensao/            ← online = heartbeat < 90 s · aba_visivel · falhas_rota_recentes
 GET/PATCH        /api/v1/atendimento/configuracao-extensao/      ← IsAdminRole · audita
 GET/POST         /api/v1/atendimento/tokens/                     ← IsAdminRole · POST devolve o token UMA vez
@@ -1135,4 +1142,5 @@ Infra já configurada em produção (não precisa recriar):
 - `verificar_extensao` reinicia o Chromium do `gestor-bot` sozinho só com fila parada + `aba_ok=False`, no máximo 1×/2 h por empresa (`ultimo_reinicio_chromium_em`) — nunca reiniciar em loop nem sem a aba quebrada (iFood deslogado não se resolve reiniciando)
 - Não expor a porta de depuração do Chromium (9222) nem o noVNC (6080) fora do loopback; `.env` do `infra/gestor-bot/` (senha do VNC) nunca vai pro git
 - Não depender só do supervisord pro `gestor-bot`: ele não enxerga Chromium travado com o processo vivo (daí o watchdog); extensão parada/iFood deslogado só o alerta cobre
+- **Leitura de mensagens do cliente (Fase 5A)** — `leitura_chat_ativa` nasce `False` e nunca é ligada por migration/seed (ler a conversa apaga o "não lida" do Gestor). A extensão só lê com a fila de envio vazia (`reservar/` 204) e UMA conversa por ciclo; "não lida" = contador na coluna do horário do item da lista (estrutura + texto, nunca classe, nunca `action-button-badge`/`pending-tag`); falha de leitura vai no heartbeat (`ultimo_diagnostico.leitura`), nunca como falha de `MensagemChat`. `mensagens-recebidas/` só grava (204) e nunca chama IA; balão `loja` que não é eco de uma saída nossa = equipe digitando → `ConversaChat.modo='humano'`
 - Não ligar `chat_ativo` nem desligar o modo seguro da extensão sem confirmar o estado atual (aceite da Fase 2 já dado em 20/out; ligar continua sendo decisão do usuário)

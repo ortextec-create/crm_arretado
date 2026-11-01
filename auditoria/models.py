@@ -52,6 +52,7 @@ class LogAuditoria(models.Model):
     ACAO_COBRANCA_LIGACAO_REGISTRADA = 'cobranca_ligacao_registrada'
     ACAO_CONFIG_ATENDIMENTO_ALTERADA = 'config_atendimento_alterada'
     ACAO_MODELO_ATENDIMENTO_ALTERADO = 'modelo_atendimento_alterado'
+    ACAO_CONVERSA_DEVOLVIDA_BOT = 'conversa_devolvida_bot'
     ACAO_CONFIG_EXTENSAO_ALTERADA = 'config_extensao_alterada'
     ACAO_TOKEN_EXTENSAO_CRIADO = 'token_extensao_criado'
     ACAO_TOKEN_EXTENSAO_REVOGADO = 'token_extensao_revogado'
@@ -115,6 +116,7 @@ class LogAuditoria(models.Model):
         (ACAO_COBRANCA_LIGACAO_REGISTRADA, 'Ligação de cobrança registrada'),
         (ACAO_CONFIG_ATENDIMENTO_ALTERADA, 'Configuração de atendimento alterada'),
         (ACAO_MODELO_ATENDIMENTO_ALTERADO, 'Mensagem de atendimento alterada'),
+        (ACAO_CONVERSA_DEVOLVIDA_BOT, 'Conversa do chat devolvida para o bot'),
         (ACAO_CONFIG_EXTENSAO_ALTERADA, 'Configuração da extensão alterada'),
         (ACAO_TOKEN_EXTENSAO_CRIADO, 'Token da extensão criado'),
         (ACAO_TOKEN_EXTENSAO_REVOGADO, 'Token da extensão revogado'),

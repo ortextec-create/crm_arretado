@@ -130,7 +130,107 @@ function AbaFila({ onToast }) {
   )
 }
 
-// ─── Aba 2: Mensagens (modelos) ─────────────────────────────────────────────
+// ─── Aba 2: Conversas (Fase 5A — leitura, sem IA) ───────────────────────────
+
+const rotuloAutor = (m) => (m.origem === 'cliente' ? 'Cliente'
+  : m.origem === 'sistema' ? 'Aviso do iFood'
+  : m.origem === 'loja_gestor' ? 'Equipe (no Gestor)'
+  : m.autor_nome ? m.autor_nome : 'CRM')
+
+function AbaConversas({ onToast }) {
+  const [conversas, setConversas] = useState(null)
+  const [selId, setSelId] = useState(null)
+  const [hist, setHist] = useState([])
+  const [devolvendo, setDevolvendo] = useState(false)
+
+  const load = useCallback(() => {
+    atendimentoApi.conversas.list({ page_size: 100 })
+      .then((r) => setConversas(r.data.results ?? r.data))
+      .catch(() => setConversas([]))
+  }, [])
+  useEffect(() => {
+    load()
+    const t = setInterval(load, 10_000)
+    return () => clearInterval(t)
+  }, [load])
+
+  const sel = conversas?.find((c) => c.id === selId) || null
+
+  useEffect(() => {
+    if (!sel) { setHist([]); return undefined }
+    const carregar = () => atendimentoApi.mensagens.list({ pedido: sel.pedido, page_size: 100 })
+      .then((r) => setHist([...(r.data.results ?? r.data)].reverse()))  // API devolve da mais nova p/ a mais antiga
+      .catch(() => setHist([]))
+    carregar()
+    const t = setInterval(carregar, 10_000)
+    return () => clearInterval(t)
+  }, [sel?.pedido, sel?.ultima_em]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const devolver = async () => {
+    if (!window.confirm(`Devolver a conversa do pedido #${sel.display_id} para o bot?`)) return
+    setDevolvendo(true)
+    try {
+      await atendimentoApi.conversas.devolver(sel.id)
+      onToast('Conversa devolvida para o bot.')
+      load()
+    } catch (e) { onToast(msgErro(e, 'Não foi possível devolver.'), 'error') }
+    finally { setDevolvendo(false) }
+  }
+
+  if (!conversas) return <div className={styles.center}><Spinner size={26} /></div>
+  if (conversas.length === 0) {
+    return (
+      <div className={styles.abaInner}>
+        <Empty icon="messages" message="Nenhuma conversa lida ainda. Ligue a leitura em Configuração e mantenha a extensão online." />
+      </div>
+    )
+  }
+
+  return (
+    <div className={styles.abaInner}>
+      <div className={styles.aviso}><i className="ti ti-info-circle" />
+        A leitura marca a conversa como lida no Gestor do iFood. Acompanhe os clientes por aqui; para responder, use o Gestor ou o envio manual.</div>
+      <div className={styles.conversas}>
+        <div className={styles.convLista}>
+          {conversas.map((c) => (
+            <button key={c.id} type="button" className={`${styles.convItem} ${c.id === selId ? styles.convSel : ''}`}
+              onClick={() => setSelId(c.id)}>
+              <span className={styles.convTopo}>
+                <b>#{c.display_id}</b> <span>{c.cliente_nome}</span>
+                {c.aguardando_humano && <span className={`${styles.pill} ${styles.st_critico}`}>Aguardando humano</span>}
+                {c.modo === 'humano' && <span className={`${styles.pill} ${styles.st_alerta}`}>Modo humano</span>}
+                <span className={styles.spacer} />
+                <span className={styles.muted}>{fmtHora(c.ultima_em)}</span>
+              </span>
+              <span className={styles.convPrev}>{c.ultima_texto || '—'}</span>
+            </button>
+          ))}
+        </div>
+        <div className={styles.card}>
+          {!sel ? <div className={styles.muted}>Selecione uma conversa para ver o histórico do pedido.</div> : (
+            <>
+              <div className={styles.cardHead}>
+                <b>Pedido #{sel.display_id} · {sel.cliente_nome}</b>
+                {(sel.modo === 'humano' || sel.aguardando_humano) && (
+                  <Btn variant="ghost" size="sm" icon="robot" loading={devolvendo} onClick={devolver}>Devolver para o bot</Btn>)}
+              </div>
+              <div className={styles.historico}>
+                {hist.length === 0 ? <div className={styles.muted}>Sem mensagens.</div> : hist.map((m) => (
+                  <div key={m.id} className={`${styles.balao} ${m.direcao === 'saida' ? styles.balaoLoja : ''} ${m.origem === 'sistema' ? styles.balaoSistema : ''}`}>
+                    {m.texto}
+                    <span className={styles.balaoMeta}>{rotuloAutor(m)} · {fmtHora(m.enviado_em || m.criado_em)}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Aba 3: Mensagens (modelos) ─────────────────────────────────────────────
 
 function CardModelo({ modelo, onSalvo, onToast }) {
   const [texto, setTexto] = useState(modelo.texto)
@@ -218,7 +318,7 @@ function AbaMensagens({ onToast }) {
   )
 }
 
-// ─── Aba 3: Configuração ────────────────────────────────────────────────────
+// ─── Aba 4: Configuração ────────────────────────────────────────────────────
 
 const CAMPOS_NUM = [
   ['janela_maxima_horas', 'Janela máxima (horas)', 'Pedidos mais antigos que isso não recebem mensagem automática.'],
@@ -253,6 +353,12 @@ function AbaConfiguracao({ onToast }) {
     patch({ chat_ativo: ligar }, ligar ? 'Chat automático ligado.' : 'Chat automático desligado.')
   }
 
+  const alternarLeitura = () => {
+    const ligar = !cfg.leitura_chat_ativa
+    if (ligar && !window.confirm('Ligar a leitura das mensagens do cliente?\n\nLer conversas apaga o aviso de não lida do Gestor da loja; a equipe passa a acompanhar pela aba Conversas.')) return
+    patch({ leitura_chat_ativa: ligar }, ligar ? 'Leitura de conversas ligada.' : 'Leitura de conversas desligada.')
+  }
+
   const sujo = CAMPOS_NUM.some(([k]) => Number(form[k]) !== cfg[k])
 
   return (
@@ -270,6 +376,21 @@ function AbaConfiguracao({ onToast }) {
         </div>
         <div className={styles.aviso}><i className="ti ti-alert-triangle" />
           Ligar esta chave faz o CRM enviar mensagens reais no chat dos clientes (via extensão). Teste antes com o modo seguro da extensão.</div>
+      </div>
+
+      <div className={`${styles.card} ${cfg.leitura_chat_ativa ? styles.destaque : ''}`}>
+        <div className={styles.cardHead}>
+          <div>
+            <b>Ler mensagens do cliente</b>
+            <div className={styles.muted}>{cfg.leitura_chat_ativa ? 'Ligada — a extensão abre conversas não lidas para ler.' : 'Desligada — a extensão não abre nenhuma conversa para ler.'}</div>
+          </div>
+          <Btn variant={cfg.leitura_chat_ativa ? 'ghost' : 'primary'} icon={cfg.leitura_chat_ativa ? 'player-pause' : 'player-play'}
+            loading={salvando} onClick={alternarLeitura}>
+            {cfg.leitura_chat_ativa ? 'Desligar' : 'Ligar'}
+          </Btn>
+        </div>
+        <div className={styles.aviso}><i className="ti ti-alert-triangle" />
+          Ler conversas apaga o aviso de não lida do Gestor da loja; a equipe passa a acompanhar pela aba Conversas.</div>
       </div>
 
       <div className={styles.card}>
@@ -297,7 +418,7 @@ function AbaConfiguracao({ onToast }) {
   )
 }
 
-// ─── Aba 4: Extensão ────────────────────────────────────────────────────────
+// ─── Aba 5: Extensão ────────────────────────────────────────────────────────
 
 function AbaExtensao({ onToast }) {
   const { user, empresas, empresaAtiva } = useAuth()
@@ -474,6 +595,7 @@ function AbaExtensao({ onToast }) {
 
 const ABAS = [
   ['Fila', 'list'],
+  ['Conversas', 'messages'],
   ['Mensagens', 'message-2'],
   ['Configuração', 'settings'],
   ['Extensão', 'plug-connected'],
@@ -518,9 +640,10 @@ export default function Atendimento() {
       </div>
       <div key={`${empresaAtiva?.id}-${aba}`} style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         {aba === 0 && <AbaFila onToast={showToast} />}
-        {aba === 1 && <AbaMensagens onToast={showToast} />}
-        {aba === 2 && <AbaConfiguracao onToast={showToast} />}
-        {aba === 3 && <AbaExtensao onToast={showToast} />}
+        {aba === 1 && <AbaConversas onToast={showToast} />}
+        {aba === 2 && <AbaMensagens onToast={showToast} />}
+        {aba === 3 && <AbaConfiguracao onToast={showToast} />}
+        {aba === 4 && <AbaExtensao onToast={showToast} />}
       </div>
       {toast && <Toast message={toast.msg} type={toast.tipo} onClose={() => setToast(null)} />}
     </div>

@@ -524,6 +524,10 @@ export const atendimentoApi = {
     cancelar: (id)          => api.post(`/atendimento/mensagens/${id}/cancelar/`),
     reenviar: (id)          => api.post(`/atendimento/mensagens/${id}/reenviar/`),
   },
+  conversas: {
+    list:    (params = {}) => api.get('/atendimento/conversas/', { params }),
+    devolver: (id)         => api.post(`/atendimento/conversas/${id}/devolver/`),
+  },
   statusExtensao: () => api.get('/atendimento/status-extensao/'),
   extensao: {
     getConfig:    ()     => api.get('/atendimento/configuracao-extensao/'),

@@ -34,6 +34,9 @@ class ConfiguracaoAtendimento(models.Model):
 
     empresa = models.OneToOneField(Empresa, on_delete=models.PROTECT, related_name='config_atendimento')
     chat_ativo = models.BooleanField(default=False)
+    # Leitura das mensagens do cliente (Fase 5A). Nasce False e nunca é ligada por migration/seed:
+    # ler uma conversa a marca como lida no Gestor da loja.
+    leitura_chat_ativa = models.BooleanField(default=False)
     janela_maxima_horas = models.PositiveIntegerField(default=6)
     expiracao_minutos = models.PositiveIntegerField(default=20)
     atraso_tolerancia_min = models.PositiveIntegerField(default=10)
@@ -167,6 +170,31 @@ class MensagemChat(models.Model):
 
     def __str__(self):
         return f'MensagemChat #{self.pk} ({self.gatilho or self.direcao}, {self.status})'
+
+
+class ConversaChat(models.Model):
+    """Estado da conversa de um pedido iFood (Fase 5). Sem DELETE.
+
+    `modo='humano'` (alguém da equipe digitou direto no Gestor) vale até o atendente devolver pela tela.
+    `aguardando_humano` = última coisa dita foi do cliente e ninguém da loja respondeu depois.
+    """
+
+    MODO_CHOICES = [('bot', 'Bot'), ('humano', 'Humano')]
+
+    pedido = models.OneToOneField(PedidoIFood, on_delete=models.PROTECT, related_name='conversa_chat')
+    empresa = models.ForeignKey(Empresa, on_delete=models.PROTECT, related_name='conversas_chat')
+    modo = models.CharField(max_length=6, choices=MODO_CHOICES, default='bot')
+    aguardando_humano = models.BooleanField(default=False)
+    ultima_entrada_em = models.DateTimeField(null=True, blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    atualizado_em = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-aguardando_humano', '-ultima_entrada_em', '-id']
+        indexes = [models.Index(fields=['empresa', 'aguardando_humano'])]
+
+    def __str__(self):
+        return f'ConversaChat #{self.pedido_id} ({self.modo})'
 
 
 def hash_token(token):

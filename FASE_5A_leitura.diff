@@ -1,0 +1,1627 @@
+diff --git a/ATENDIMENTO_IFOOD.md b/ATENDIMENTO_IFOOD.md
+index 604ba2b..6048730 100644
+--- a/ATENDIMENTO_IFOOD.md
++++ b/ATENDIMENTO_IFOOD.md
+@@ -19,7 +19,7 @@
+ | 2 | ✅ Aceita (20/out, declarado pelo usuário; extensão 1.0.2) | `extensao-ifood-chat/` criada (manifest MV3, background, content, popup, README). `reservar/` passou a devolver `ifood_order_id`. Critérios de aceite dados como cumpridos no Gestor real |
+ | 3 | ✅ Implementada (commit `5771faa`) | `verificar_atrasos_ifood` e cron `* * * * *` no crontab real |
+ | 4 | ✅ Implementada (commit `f5086a2`) | `Atendimento.jsx`, rota, Sidebar, `MODULOS_OCULTAVEIS`, badge de atraso e chat em `IFood.jsx`, `StatusExtensao` |
+-| 5 | 🔄 Em andamento | **5A** (leitura, sem IA): passo 1 = extensão 1.0.5 só com diagnóstico ampliado (`itensConversas` no popup, lista cada item "#NNNN" com subárvore) para achar o marcador de não lida por conversa; passo 2 (leitura, endpoint, `ConversaChat`, aba Conversas) aguarda o resultado. **5B** (IA) depois |
++| 5 | 🔄 Em andamento | **5A** (leitura, sem IA): passo 1 (extensão 1.0.5, diagnóstico) feito em 01/nov; **passo 2 implementado em 01/nov (extensão 1.0.6, `mensagens-recebidas/`, `ConversaChat`, aba Conversas, `leitura_chat_ativa`)**, ainda **não deployado nem validado no Gestor real** (ver [5A](#5a--leitura-sem-ia-implementada-em-01nov2026)). **5B** (IA) depois |
+ | 6 | 🔲 Pendente | |
+ 
+ ### Operação autônoma: `gestor-bot` + alerta de extensão offline (28/out/2026)
+@@ -216,6 +216,7 @@ não existir; mesmo contrato de `ConfiguracaoFinanceira.get(empresa)`).
+ | `janela_maxima_horas` | PositiveIntegerField | `6` | Pedido com `ifood_criado_em` mais antigo que isso não gera mensagem automática (protege contra reprocessamento de eventos antigos após queda) |
+ | `expiracao_minutos` | PositiveIntegerField | `20` | Mensagem automática não enviada nesse prazo vira `expirada` |
+ | `atraso_tolerancia_min` | PositiveIntegerField | `10` | Minutos além da previsão antes de disparar atraso (Fase 3) |
++| `leitura_chat_ativa` | BooleanField | `False` | Fase 5A. Chave da leitura das mensagens do cliente; nunca ligada por migration/seed (ler uma conversa a marca como lida no Gestor) |
+ | `modo_ia` | CharField choices `desligado`/`sugestao`/`automatico` | `desligado` | Fase 5 |
+ | `ia_modelo` | CharField | `'claude-haiku-4-5'` | Fase 5 |
+ | `ia_timeout_segundos` | PositiveIntegerField | `30` | Fase 5 |
+@@ -791,6 +792,45 @@ na lista, a coletar com um diagnóstico rápido no início desta fase.
+   `aguardando_humano` (bool), `ultima_entrada_em`. Modo humano dura até o atendente devolver
+   pela tela ou até o pedido concluir.
+ 
++### 5A — Leitura sem IA (implementada em 01/nov/2026)
++
++Passo 2 da Fase 5A: leitura + gravação + aba Conversas, **sem nenhuma chamada de IA**. Falta deploy
++e validação no Gestor real (a extração dos balões foi escrita a partir das observações da Fase 0
++e de fixtures; o "Diagnóstico" do popup mostra em `leitura.baloesConversaAberta` o que seria enviado).
++
++- **`ConfiguracaoAtendimento.leitura_chat_ativa`** (default `False`, por empresa). `extensao/config/`
++  devolve `leitura_ativa = true` se alguma empresa do token tiver a chave ligada; com tudo desligado a
++  extensão não abre conversa nenhuma para ler. O backend também ignora (204) mensagens de empresa com a
++  chave desligada. Toggle na aba Configuração, com o aviso de que ler apaga o "não lida" do Gestor.
++- **Extensão 1.0.6** (`leitura.js` puro + fluxo em `content.js`):
++  - envio tem prioridade: só lê quando `reservar/` devolveu 204 (erro de rede não conta), e no máximo
++    **uma conversa por ciclo**;
++  - gatilho: N do `aria-label` do `chatToggleButton` > 0. Abre o painel, rola a lista virtual até somar N
++    nos contadores (ou o fim), abre o primeiro item com contador, confere o cabeçalho (mesma trava do
++    envio), lê os 10 balões mais novos (autor pela geometria; sistema pelo rótulo `iFood` /
++    "Apenas você pode ver essa mensagem"; DOM invertido), fecha e envia a `mensagens-recebidas/`;
++  - interação humana no meio aborta e fecha o painel; falha de leitura **não** vira falha de fila: vai no
++    heartbeat (`ultimo_diagnostico.leitura = {ok, erro, em}`), com espera de 60 s antes de tentar de novo;
++  - testes: `node --test extensao-ifood-chat/tests/` (contador, autor, ordem, sistema, em árvore falsa).
++- **`POST /extensao/mensagens-recebidas/`** `{display_id, mensagens: [{autor, texto, horario}]}` → só grava,
++  204. Pedido = o mais recente com esse `display_id` nas empresas do token com `ifood_criado_em` nas últimas
++  24 h; fora disso, 204 sem gravar. Dedup por `hash_entrada = sha256(pedido_id|autor|texto|horario)`
++  (`atendimento/conversa.py`). `cliente` → entrada/`cliente` e `aguardando_humano=True`; `sistema` →
++  entrada/`sistema`, não mexe no estado; `loja` cujo texto (espaços normalizados) bate com uma saída nossa
++  `enviada`/`enviando`/`incerta` é eco e é ignorado, senão alguém da equipe digitou no Gestor: saída/
++  `loja_gestor`/`enviada`, conversa em `modo='humano'` e `aguardando_humano=False`. Mensagem manual pelo CRM
++  também limpa `aguardando_humano`.
++- **`atendimento.ConversaChat`** (pedido OneToOne, `empresa`, `modo` bot/humano, `aguardando_humano`,
++  `ultima_entrada_em`). Sem DELETE. `GET /conversas/` (aguardando primeiro; `?aguardando_humano=1`, `?modo=`) e
++  `POST /conversas/{id}/devolver/` (modo bot, audita `conversa_devolvida_bot`). O fim do modo humano "ao
++  concluir o pedido" fica para a 5B (só importa quando a IA existir).
++- **Aba Conversas** em `Atendimento.jsx`: lista com "Aguardando humano" primeiro, histórico do pedido
++  (cliente / equipe / aviso do iFood) e botão "Devolver para o bot".
++- Limitações aceitas: o horário só tem minuto (duas mensagens idênticas no mesmo minuto viram uma); se o
++  texto que o iFood exibe diferir do que enviamos (ex.: emoji normalizado), o eco é tomado por equipe
++  digitando e a conversa vai para modo humano (falha segura); a conversa já está marcada como lida no
++  Gestor quando o POST falha (a extensão tenta 2×).
++
+ ### IA: `atendimento/ia_client.py`
+ 
+ HTTP puro via `requests` à API de Messages da Anthropic, **mesmo padrão de
+@@ -880,7 +920,20 @@ vem de `ConfiguracaoAtendimento`.
+ | `conversationOrderNumber` (lista) | `h2` com texto `#NNNN`; item clicável = ancestral com `position: absolute` (lista virtual) | ✅ 20/out |
+ | `orderCard` | `[data-testid="card"]` | ✅ existe; ⏳ **formato do número no card não confirmado** (o card não mostra `#NNNN` como texto-folha) |
+ | Não lidas (total) | `aria-label` do `chatToggleButton` casando `/(\d+) mensage(m|ns) não lida/` | ✅ 20/out (Fase 5) |
+-| Não lida por conversa | — | ⏳ coletar quando a Fase 5 começar |
++| Não lida por conversa | Estrutura + texto (ver abaixo), **nunca classe** | ✅ 01/nov (diagnóstico 1.0.5, Gestor real, #6733, antes/depois de abrir) |
++
++**Marcador de não lida por conversa (diagnóstico 1.0.5, 01/nov/2026, Gestor real, #6733):**
++- O item da lista (ancestral `position:absolute` do `h2` "#NNNN") tem 3 colunas: avatar (`img`), centro
++  (`h2` número + `h3` nome + linha de preview) e direita (horário "HH:MM").
++- **NÃO LIDA** = a coluna da direita tem, além do horário, um `div` cujo texto casa `/^\d+\+?$/`
++  (ex.: "3"). O número é a contagem de não lidas da conversa. Lida = só o horário. Detectar por
++  estrutura+texto: a coluna é o pai do nó-folha que casa `/^\d{1,2}:\d{2}$/`; **nunca por classe**
++  (`sc-xyYTU`, `bHOmIZ` etc. mudam a cada deploy).
++- Avisos automáticos do iFood também contam como não lidas (preview "iFood (Mensagem automática)",
++  contador 3 na #6733).
++- A lista é ordenada pelo horário da última mensagem, não por não lida: a não lida pode estar abaixo da dobra.
++- Preview com ícone `ifdl-icon-double-check` = última mensagem é da loja (informativo).
++- Com não lidas aparecem os testIds `action-button-badge` e `pending-tag` (**não usar como gatilho**; só anotados).
+ 
+ **Leitura de mensagens (Fase 5), observado no #3814:**
+ - Cada mensagem é um `span` de texto com um `span` de horário (`HH:MM`) no mesmo grupo.
+@@ -1001,6 +1054,12 @@ vem de `ConfiguracaoAtendimento`.
+   mensagem") como mensagem do cliente nem como equipe digitando.
+ - Não confiar na ordem do DOM para a cronologia das mensagens; ela vem invertida.
+ - Não clicar em nada na página no diagnóstico do heartbeat; ele só testa seletores.
++- Não ligar `leitura_chat_ativa` em migration/seed, e não abrir conversa para ler com a chave desligada.
++- Não ler conversa antes de esvaziar a fila de envio (`reservar/` 204), nem mais de uma por ciclo.
++- Não detectar "não lida" por classe CSS nem por `action-button-badge`/`pending-tag`: só estrutura + texto
++  (contador na coluna do horário).
++- Não reportar falha de leitura como falha de `MensagemChat`: vai no heartbeat (`leitura`).
++- Não chamar IA dentro de `mensagens-recebidas/`; ele só grava.
+ - Não permitir que a IA cancele, altere pedido ou prometa compensação; regras fixas no prompt.
+ - Não usar o SDK `anthropic`; `requests` puro, como em `estoque/claude_client.py`.
+ - Não importar `estoque.claude_client` nem `estoque.ConfiguracaoIA` no atendimento.
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 10b69cc..a039d5a 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -1,7 +1,7 @@
+ # Arretado Doces — CRM Proprietário
+ 
+ > Arquivo lido automaticamente pelo Claude Code em toda sessão.
+-> Última atualização: 28/out/2026 — Atendimento iFood (chat via extensão de Chrome) com Fases 0-4 concluídas (Fase 2 aceita em 20/out, extensão 1.0.2), rodando no container `gestor-bot` com watchdog e alerta de extensão offline (28/out) (ver `ATENDIMENTO_IFOOD.md`); Cobrança ativa em prod (ver `COBRANCA.md`). O histórico de
++> Última atualização: 01/nov/2026 (Fase 5A: leitura de mensagens do cliente, ext. 1.0.6) · 28/out/2026 — Atendimento iFood (chat via extensão de Chrome) com Fases 0-4 concluídas (Fase 2 aceita em 20/out, extensão 1.0.2), rodando no container `gestor-bot` com watchdog e alerta de extensão offline (28/out) (ver `ATENDIMENTO_IFOOD.md`); Cobrança ativa em prod (ver `COBRANCA.md`). O histórico de
+ > implementação de cada feature grande (fases, decisões, bugs encontrados, datas de deploy) vive nos specs
+ > dedicados (`MULTIEMPRESA.md`, `FINANCEIRO.md`, `BRINDES_PERMUTAS.md`, `Contrato.md`, `FRETE.md`,
+ > `backup.md`, `IFOOD_RECEITA_DASHBOARD.md`, `COBRANCA.md`, `ATENDIMENTO_IFOOD.md`) e na memória do Claude Code (`MEMORY.md` e
+@@ -176,9 +176,12 @@ arretado/                        ← raiz Django
+ │   ├── models.py                 ← ConfiguracaoAtendimento (1 por empresa, `get(empresa)`, `chat_ativo`
+ │   │                                nasce False), ConfiguracaoExtensao (singleton — seletores/tempos
+ │   │                                remotos da extensão), ModeloMensagemChat (1 por empresa+gatilho,
+-│   │                                padrões em `modelos_padrao.py`, sem DELETE), MensagemChat (fila de
++│   │                                padrões em `modelos_padrao.py`, sem DELETE), ConversaChat (Fase 5A — modo bot/humano + `aguardando_humano` por pedido, sem DELETE), MensagemChat (fila de
+ │   │                                saída + registro de entrada, sem DELETE; `UniqueConstraint` condicional
+ │   │                                → 1 automática por gatilho por pedido), TokenExtensao (só SHA-256)
++│   ├── conversa.py               ← Fase 5A: `registrar_baloes()` grava as mensagens lidas pela extensão (dedup por
++│   │                                `hash_entrada`, eco das nossas saídas ignorado, equipe digitando → `ConversaChat`
++│   │                                `modo='humano'`). Só grava, nunca chama IA
+ │   ├── servico.py                ← `enfileirar()` — ÚNICO ponto de criação de MensagemChat de saída
+ │   ├── signals.py                ← post_save de PedidoIFood → só grava MensagemChat (nunca HTTP)
+ │   ├── render.py                 ← `renderizar()` função pura, `str.replace`, snapshot na criação
+@@ -187,7 +190,8 @@ arretado/                        ← raiz Django
+ │   │                                da equipe se a extensão ficar offline com trabalho pendente) · gerar_token_extensao
+ │   └── views.py                  ← endpoints /extensao/ (config, heartbeat, fila/reservar, fila/{id}/resultado)
+ │                                    + CRM (configuracao, modelos, mensagens, status-extensao, tokens)
+-├── extensao-ifood-chat/          ← extensão Chrome MV3 (fora do Django, carregada sem compactação).
++├── extensao-ifood-chat/          ← extensão Chrome MV3 (v1.0.6, fora do Django, carregada sem compactação). `leitura.js`
++│                                    = funções puras da leitura de mensagens (Fase 5A), testes em `tests/` (`node --test`).
+ │                                    background.js (toda a rede + aba designada + badge), content.js
+ │                                    (relógio, fluxos de abrir conversa, trava de conversa errada),
+ │                                    selectors.js (fallback), popup.* — ver README da pasta
+@@ -385,8 +389,8 @@ arretado-crm/                    ← raiz React
+     │   │                           mensagens especiais, config geral) · aceita deep-link
+     │   │                           `location.state.openEventoId` (mesmo padrão do `openPedidoId`
+     │   │                           do iFood em ClienteDetail.jsx) pra abrir a gaveta direto
+-    │   ├── Atendimento.jsx      ← rota /atendimento, 4 abas: Fila (cancelar/reenviar), Mensagens (modelos
+-    │   │                           com preview), Configuração (`chat_ativo`), Extensão (status, tokens, config
++    │   ├── Atendimento.jsx      ← rota /atendimento, 5 abas: Fila (cancelar/reenviar), Conversas (Fase 5A — histórico por pedido, "devolver para o bot"), Mensagens (modelos
++    │   │                           com preview), Configuração (`chat_ativo`, `leitura_chat_ativa`), Extensão (status, tokens, config
+     │   │                           JSON só admin) · IFood.jsx ganha badge "Atrasado X min", seção Chat no
+     │   │                           detalhe e `StatusExtensao` no topo
+     │   ├── Locais.jsx           ← cadastro de LocalEvento
+@@ -612,7 +616,7 @@ arretado-crm/                    ← raiz React
+ | Multi-Empresa + Temas | Fases 0-5 de 6 (ver `MULTIEMPRESA.md`) | 🔄 Deployado 24/ago/2026 (v1.5.0) — falta só cadastrar a MANGAIO |
+ | Brindes e Permutas | Campo `natureza` por item, 5 de 5 fases (ver `BRINDES_PERMUTAS.md`) | ✅ Concluída (v1.5.1) |
+ | Remarcação e Adiamento de Eventos | Remarcar, adiar sem data, retomar, encerrar com acerto, aditivo de data, alertas (ver `ADIAMENTO.md`) | ✅ Deployado 14/out/2026 (v1.7.0) — falta só revisão jurídica da cláusula de adiamento |
+-| Atendimento iFood (chat) | Mensagens por status/atraso no chat do pedido via extensão de Chrome, 6 fases (ver `ATENDIMENTO_IFOOD.md`) | 🔄 Fases 0-4 concluídas (cron `verificar_atrasos_ifood` ativo no crontab); Fase 2 (`extensao-ifood-chat/`, v1.0.2) aceita em 20/out; 5 (IA) e 6 pendentes. `chat_ativo` nasce desligado (estado em prod não conferido). Extensão roda no container `gestor-bot` (`infra/gestor-bot/`) com watchdog + alerta `verificar_extensao` (28/out) |
++| Atendimento iFood (chat) | Mensagens por status/atraso no chat do pedido via extensão de Chrome, 6 fases (ver `ATENDIMENTO_IFOOD.md`) | 🔄 Fase 5A (leitura das mensagens do cliente, sem IA) implementada em 01/nov (ext. 1.0.6, `ConversaChat`, aba Conversas; `leitura_chat_ativa` nasce desligada; **não deployada**). Fases 0-4 concluídas (cron `verificar_atrasos_ifood` ativo no crontab); Fase 2 (`extensao-ifood-chat/`, v1.0.2) aceita em 20/out; 5 (IA) e 6 pendentes. `chat_ativo` nasce desligado (estado em prod não conferido). Extensão roda no container `gestor-bot` (`infra/gestor-bot/`) com watchdog + alerta `verificar_extensao` (28/out) |
+ | Cobrança de Eventos | Régua automática de WhatsApp + ligações da equipe, 7 de 7 fases (ver `COBRANCA.md`) | ✅ Deployada e ativa em prod (`ativo_desde` 09/out/2026, crontab `30 9 * * *`, 3 envios reais até 17/out) |
+ 
+ ---
+@@ -834,6 +838,7 @@ GET                   /api/v1/empresas/branding-login/   ← AllowAny
+ # Extensão — TokenExtensaoAuthentication (header X-Extensao-Token), sem login de usuário
+ GET  /api/v1/atendimento/extensao/config/                 ← {intervalo_segundos, pausa_interacao_segundos, seletores, tempos_ms}
+ POST /api/v1/atendimento/extensao/heartbeat/              ← {versao, aba_ok, aba_visivel, seletores_ok, url} · 204
++POST /api/v1/atendimento/extensao/mensagens-recebidas/    ← {display_id, mensagens:[{autor cliente|loja|sistema, texto, horario}]} · só grava, 204 · ignora empresa com `leitura_chat_ativa` desligada
+ POST /api/v1/atendimento/extensao/fila/reservar/          ← 200 {id, display_id, ifood_order_id, texto, empresa_nome} | 204 · uma por chamada
+ POST /api/v1/atendimento/extensao/fila/{id}/resultado/    ← {ok, passos, erro} · 409 se não estiver 'enviando'
+ # CRM — TokenAuthentication + IsAuthenticated, aceitam ?empresa=<id>
+@@ -845,6 +850,8 @@ GET              /api/v1/atendimento/mensagens/                  ← filtros: pe
+ POST             /api/v1/atendimento/mensagens/manual/           ← {pedido, texto} · 400 se pedido encerrado há +24h
+ POST             /api/v1/atendimento/mensagens/{id}/cancelar/    ← só pendente/sugerida
+ POST             /api/v1/atendimento/mensagens/{id}/reenviar/    ← só falha/incerta/expirada → cria NOVA manual
++GET              /api/v1/atendimento/conversas/                  ← aguardando_humano primeiro · ?aguardando_humano=1, ?modo=
++POST             /api/v1/atendimento/conversas/{id}/devolver/    ← volta pro bot · audita conversa_devolvida_bot · sem PATCH/DELETE
+ GET              /api/v1/atendimento/status-extensao/            ← online = heartbeat < 90 s · aba_visivel · falhas_rota_recentes
+ GET/PATCH        /api/v1/atendimento/configuracao-extensao/      ← IsAdminRole · audita
+ GET/POST         /api/v1/atendimento/tokens/                     ← IsAdminRole · POST devolve o token UMA vez
+@@ -1135,4 +1142,5 @@ Infra já configurada em produção (não precisa recriar):
+ - `verificar_extensao` reinicia o Chromium do `gestor-bot` sozinho só com fila parada + `aba_ok=False`, no máximo 1×/2 h por empresa (`ultimo_reinicio_chromium_em`) — nunca reiniciar em loop nem sem a aba quebrada (iFood deslogado não se resolve reiniciando)
+ - Não expor a porta de depuração do Chromium (9222) nem o noVNC (6080) fora do loopback; `.env` do `infra/gestor-bot/` (senha do VNC) nunca vai pro git
+ - Não depender só do supervisord pro `gestor-bot`: ele não enxerga Chromium travado com o processo vivo (daí o watchdog); extensão parada/iFood deslogado só o alerta cobre
++- **Leitura de mensagens do cliente (Fase 5A)** — `leitura_chat_ativa` nasce `False` e nunca é ligada por migration/seed (ler a conversa apaga o "não lida" do Gestor). A extensão só lê com a fila de envio vazia (`reservar/` 204) e UMA conversa por ciclo; "não lida" = contador na coluna do horário do item da lista (estrutura + texto, nunca classe, nunca `action-button-badge`/`pending-tag`); falha de leitura vai no heartbeat (`ultimo_diagnostico.leitura`), nunca como falha de `MensagemChat`. `mensagens-recebidas/` só grava (204) e nunca chama IA; balão `loja` que não é eco de uma saída nossa = equipe digitando → `ConversaChat.modo='humano'`
+ - Não ligar `chat_ativo` nem desligar o modo seguro da extensão sem confirmar o estado atual (aceite da Fase 2 já dado em 20/out; ligar continua sendo decisão do usuário)
+diff --git a/arretado-crm/src/api/services.js b/arretado-crm/src/api/services.js
+index 75b2d52..690613d 100644
+--- a/arretado-crm/src/api/services.js
++++ b/arretado-crm/src/api/services.js
+@@ -524,6 +524,10 @@ export const atendimentoApi = {
+     cancelar: (id)          => api.post(`/atendimento/mensagens/${id}/cancelar/`),
+     reenviar: (id)          => api.post(`/atendimento/mensagens/${id}/reenviar/`),
+   },
++  conversas: {
++    list:    (params = {}) => api.get('/atendimento/conversas/', { params }),
++    devolver: (id)         => api.post(`/atendimento/conversas/${id}/devolver/`),
++  },
+   statusExtensao: () => api.get('/atendimento/status-extensao/'),
+   extensao: {
+     getConfig:    ()     => api.get('/atendimento/configuracao-extensao/'),
+diff --git a/arretado-crm/src/pages/Atendimento.jsx b/arretado-crm/src/pages/Atendimento.jsx
+index 9a129c8..0b7951e 100644
+--- a/arretado-crm/src/pages/Atendimento.jsx
++++ b/arretado-crm/src/pages/Atendimento.jsx
+@@ -130,7 +130,107 @@ function AbaFila({ onToast }) {
+   )
+ }
+ 
+-// ─── Aba 2: Mensagens (modelos) ─────────────────────────────────────────────
++// ─── Aba 2: Conversas (Fase 5A — leitura, sem IA) ───────────────────────────
++
++const rotuloAutor = (m) => (m.origem === 'cliente' ? 'Cliente'
++  : m.origem === 'sistema' ? 'Aviso do iFood'
++  : m.origem === 'loja_gestor' ? 'Equipe (no Gestor)'
++  : m.autor_nome ? m.autor_nome : 'CRM')
++
++function AbaConversas({ onToast }) {
++  const [conversas, setConversas] = useState(null)
++  const [selId, setSelId] = useState(null)
++  const [hist, setHist] = useState([])
++  const [devolvendo, setDevolvendo] = useState(false)
++
++  const load = useCallback(() => {
++    atendimentoApi.conversas.list({ page_size: 100 })
++      .then((r) => setConversas(r.data.results ?? r.data))
++      .catch(() => setConversas([]))
++  }, [])
++  useEffect(() => {
++    load()
++    const t = setInterval(load, 10_000)
++    return () => clearInterval(t)
++  }, [load])
++
++  const sel = conversas?.find((c) => c.id === selId) || null
++
++  useEffect(() => {
++    if (!sel) { setHist([]); return undefined }
++    const carregar = () => atendimentoApi.mensagens.list({ pedido: sel.pedido, page_size: 100 })
++      .then((r) => setHist([...(r.data.results ?? r.data)].reverse()))  // API devolve da mais nova p/ a mais antiga
++      .catch(() => setHist([]))
++    carregar()
++    const t = setInterval(carregar, 10_000)
++    return () => clearInterval(t)
++  }, [sel?.pedido, sel?.ultima_em]) // eslint-disable-line react-hooks/exhaustive-deps
++
++  const devolver = async () => {
++    if (!window.confirm(`Devolver a conversa do pedido #${sel.display_id} para o bot?`)) return
++    setDevolvendo(true)
++    try {
++      await atendimentoApi.conversas.devolver(sel.id)
++      onToast('Conversa devolvida para o bot.')
++      load()
++    } catch (e) { onToast(msgErro(e, 'Não foi possível devolver.'), 'error') }
++    finally { setDevolvendo(false) }
++  }
++
++  if (!conversas) return <div className={styles.center}><Spinner size={26} /></div>
++  if (conversas.length === 0) {
++    return (
++      <div className={styles.abaInner}>
++        <Empty icon="messages" message="Nenhuma conversa lida ainda. Ligue a leitura em Configuração e mantenha a extensão online." />
++      </div>
++    )
++  }
++
++  return (
++    <div className={styles.abaInner}>
++      <div className={styles.aviso}><i className="ti ti-info-circle" />
++        A leitura marca a conversa como lida no Gestor do iFood. Acompanhe os clientes por aqui; para responder, use o Gestor ou o envio manual.</div>
++      <div className={styles.conversas}>
++        <div className={styles.convLista}>
++          {conversas.map((c) => (
++            <button key={c.id} type="button" className={`${styles.convItem} ${c.id === selId ? styles.convSel : ''}`}
++              onClick={() => setSelId(c.id)}>
++              <span className={styles.convTopo}>
++                <b>#{c.display_id}</b> <span>{c.cliente_nome}</span>
++                {c.aguardando_humano && <span className={`${styles.pill} ${styles.st_critico}`}>Aguardando humano</span>}
++                {c.modo === 'humano' && <span className={`${styles.pill} ${styles.st_alerta}`}>Modo humano</span>}
++                <span className={styles.spacer} />
++                <span className={styles.muted}>{fmtHora(c.ultima_em)}</span>
++              </span>
++              <span className={styles.convPrev}>{c.ultima_texto || '—'}</span>
++            </button>
++          ))}
++        </div>
++        <div className={styles.card}>
++          {!sel ? <div className={styles.muted}>Selecione uma conversa para ver o histórico do pedido.</div> : (
++            <>
++              <div className={styles.cardHead}>
++                <b>Pedido #{sel.display_id} · {sel.cliente_nome}</b>
++                {(sel.modo === 'humano' || sel.aguardando_humano) && (
++                  <Btn variant="ghost" size="sm" icon="robot" loading={devolvendo} onClick={devolver}>Devolver para o bot</Btn>)}
++              </div>
++              <div className={styles.historico}>
++                {hist.length === 0 ? <div className={styles.muted}>Sem mensagens.</div> : hist.map((m) => (
++                  <div key={m.id} className={`${styles.balao} ${m.direcao === 'saida' ? styles.balaoLoja : ''} ${m.origem === 'sistema' ? styles.balaoSistema : ''}`}>
++                    {m.texto}
++                    <span className={styles.balaoMeta}>{rotuloAutor(m)} · {fmtHora(m.enviado_em || m.criado_em)}</span>
++                  </div>
++                ))}
++              </div>
++            </>
++          )}
++        </div>
++      </div>
++    </div>
++  )
++}
++
++// ─── Aba 3: Mensagens (modelos) ─────────────────────────────────────────────
+ 
+ function CardModelo({ modelo, onSalvo, onToast }) {
+   const [texto, setTexto] = useState(modelo.texto)
+@@ -218,7 +318,7 @@ function AbaMensagens({ onToast }) {
+   )
+ }
+ 
+-// ─── Aba 3: Configuração ────────────────────────────────────────────────────
++// ─── Aba 4: Configuração ────────────────────────────────────────────────────
+ 
+ const CAMPOS_NUM = [
+   ['janela_maxima_horas', 'Janela máxima (horas)', 'Pedidos mais antigos que isso não recebem mensagem automática.'],
+@@ -253,6 +353,12 @@ function AbaConfiguracao({ onToast }) {
+     patch({ chat_ativo: ligar }, ligar ? 'Chat automático ligado.' : 'Chat automático desligado.')
+   }
+ 
++  const alternarLeitura = () => {
++    const ligar = !cfg.leitura_chat_ativa
++    if (ligar && !window.confirm('Ligar a leitura das mensagens do cliente?\n\nLer conversas apaga o aviso de não lida do Gestor da loja; a equipe passa a acompanhar pela aba Conversas.')) return
++    patch({ leitura_chat_ativa: ligar }, ligar ? 'Leitura de conversas ligada.' : 'Leitura de conversas desligada.')
++  }
++
+   const sujo = CAMPOS_NUM.some(([k]) => Number(form[k]) !== cfg[k])
+ 
+   return (
+@@ -272,6 +378,21 @@ function AbaConfiguracao({ onToast }) {
+           Ligar esta chave faz o CRM enviar mensagens reais no chat dos clientes (via extensão). Teste antes com o modo seguro da extensão.</div>
+       </div>
+ 
++      <div className={`${styles.card} ${cfg.leitura_chat_ativa ? styles.destaque : ''}`}>
++        <div className={styles.cardHead}>
++          <div>
++            <b>Ler mensagens do cliente</b>
++            <div className={styles.muted}>{cfg.leitura_chat_ativa ? 'Ligada — a extensão abre conversas não lidas para ler.' : 'Desligada — a extensão não abre nenhuma conversa para ler.'}</div>
++          </div>
++          <Btn variant={cfg.leitura_chat_ativa ? 'ghost' : 'primary'} icon={cfg.leitura_chat_ativa ? 'player-pause' : 'player-play'}
++            loading={salvando} onClick={alternarLeitura}>
++            {cfg.leitura_chat_ativa ? 'Desligar' : 'Ligar'}
++          </Btn>
++        </div>
++        <div className={styles.aviso}><i className="ti ti-alert-triangle" />
++          Ler conversas apaga o aviso de não lida do Gestor da loja; a equipe passa a acompanhar pela aba Conversas.</div>
++      </div>
++
+       <div className={styles.card}>
+         <b>Parâmetros</b>
+         <div className={styles.grid3}>
+@@ -297,7 +418,7 @@ function AbaConfiguracao({ onToast }) {
+   )
+ }
+ 
+-// ─── Aba 4: Extensão ────────────────────────────────────────────────────────
++// ─── Aba 5: Extensão ────────────────────────────────────────────────────────
+ 
+ function AbaExtensao({ onToast }) {
+   const { user, empresas, empresaAtiva } = useAuth()
+@@ -474,6 +595,7 @@ function AbaExtensao({ onToast }) {
+ 
+ const ABAS = [
+   ['Fila', 'list'],
++  ['Conversas', 'messages'],
+   ['Mensagens', 'message-2'],
+   ['Configuração', 'settings'],
+   ['Extensão', 'plug-connected'],
+@@ -518,9 +640,10 @@ export default function Atendimento() {
+       </div>
+       <div key={`${empresaAtiva?.id}-${aba}`} style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+         {aba === 0 && <AbaFila onToast={showToast} />}
+-        {aba === 1 && <AbaMensagens onToast={showToast} />}
+-        {aba === 2 && <AbaConfiguracao onToast={showToast} />}
+-        {aba === 3 && <AbaExtensao onToast={showToast} />}
++        {aba === 1 && <AbaConversas onToast={showToast} />}
++        {aba === 2 && <AbaMensagens onToast={showToast} />}
++        {aba === 3 && <AbaConfiguracao onToast={showToast} />}
++        {aba === 4 && <AbaExtensao onToast={showToast} />}
+       </div>
+       {toast && <Toast message={toast.msg} type={toast.tipo} onClose={() => setToast(null)} />}
+     </div>
+diff --git a/arretado-crm/src/pages/Atendimento.module.css b/arretado-crm/src/pages/Atendimento.module.css
+index 72a82f3..8fbd457 100644
+--- a/arretado-crm/src/pages/Atendimento.module.css
++++ b/arretado-crm/src/pages/Atendimento.module.css
+@@ -47,6 +47,22 @@
+ .toggle { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--texto-sec); cursor: pointer; }
+ .toggle input { accent-color: var(--caramelo); width: 16px; height: 16px; }
+ 
++/* Aba Conversas */
++.conversas { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.4fr); gap: 16px; align-items: start; }
++@media (max-width: 900px) { .conversas { grid-template-columns: 1fr; } }
++.convLista { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
++.convItem { display: flex; flex-direction: column; gap: 3px; padding: 11px 14px; border: 0; border-bottom: 1px solid var(--border); background: none; text-align: left; cursor: pointer; color: var(--texto); font-size: 13px; }
++.convItem:last-child { border-bottom: 0; }
++.convItem:hover { background: var(--surface-hover); }
++.convSel { background: var(--caramelo-pale); }
++.convTopo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
++.convPrev { color: var(--texto-muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.historico { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow-y: auto; padding: 4px 0; }
++.balao { max-width: 82%; padding: 8px 12px; border-radius: 12px; font-size: 13px; white-space: pre-wrap; word-break: break-word; background: var(--bg-alt); color: var(--texto); align-self: flex-start; }
++.balaoLoja { align-self: flex-end; background: var(--caramelo-pale); }
++.balaoSistema { align-self: center; max-width: 94%; background: transparent; border: 1px dashed var(--border-strong); color: var(--texto-muted); font-size: 12px; }
++.balaoMeta { display: block; font-size: 11px; color: var(--texto-muted); margin-top: 2px; }
++
+ .destaque { border-color: var(--caramelo); }
+ .aviso { display: flex; gap: 8px; font-size: 12.5px; color: var(--texto-sec); background: var(--bg-alt); border-radius: var(--radius-sm); padding: 9px 12px; }
+ .aviso i { margin-top: 2px; color: var(--texto-muted); flex-shrink: 0; }
+diff --git a/atendimento/conversa.py b/atendimento/conversa.py
+new file mode 100644
+index 0000000..4c7848e
+--- /dev/null
++++ b/atendimento/conversa.py
+@@ -0,0 +1,106 @@
++"""Gravação das mensagens lidas pela extensão (Fase 5A). Só grava — nunca chama IA nem faz HTTP."""
++import hashlib
++import re
++from datetime import timedelta
++
++from django.db import IntegrityError, transaction
++from django.utils import timezone
++
++from ifood.models import PedidoIFood
++
++from .models import ConversaChat, MensagemChat
++
++AUTORES = ('cliente', 'loja', 'sistema')
++MAX_BALOES = 20
++MAX_TEXTO = 4000
++JANELA_PEDIDO_HORAS = 24
++HORARIO_RE = re.compile(r'^\d{1,2}:\d{2}$')
++# Status de saída que o CRM mandou (ou pode ter mandado): o balão da loja com esse texto é "nosso".
++STATUS_SAIDA_PROPRIA = ('enviada', 'enviando', 'incerta')
++
++
++def normalizar(texto):
++    return ' '.join(str(texto or '').split())
++
++
++def hash_entrada(pedido_id, autor, texto, horario):
++    return hashlib.sha256(f'{pedido_id}|{autor}|{texto}|{horario}'.encode('utf-8')).hexdigest()
++
++
++def resolver_pedido(display_id, empresas_ids):
++    """Pedido mais recente com esse #NNNN entre as empresas do token, criado nas últimas 24 h."""
++    return (
++        PedidoIFood.objects.select_related('empresa')
++        .filter(
++            display_id=str(display_id).strip(), empresa_id__in=empresas_ids,
++            ifood_criado_em__gte=timezone.now() - timedelta(hours=JANELA_PEDIDO_HORAS),
++        )
++        .order_by('-ifood_criado_em').first()
++    )
++
++
++def limpar_baloes(brutos):
++    """Valida o payload da extensão. Devolve lista de dicts {autor, texto, horario} ou None se inválido."""
++    if not isinstance(brutos, list) or not brutos:
++        return None
++    limpos = []
++    for b in brutos[:MAX_BALOES]:
++        if not isinstance(b, dict):
++            continue
++        autor = b.get('autor')
++        texto = str(b.get('texto') or '').strip()[:MAX_TEXTO]
++        horario = str(b.get('horario') or '').strip()
++        if autor not in AUTORES or not texto:
++            continue
++        limpos.append({'autor': autor, 'texto': texto, 'horario': horario if HORARIO_RE.match(horario) else ''})
++    return limpos or None
++
++
++def registrar_baloes(pedido, baloes):
++    """Grava os balões novos (ordem cronológica). Devolve quantos foram gravados.
++
++    - cliente → entrada/`cliente`; marca `aguardando_humano`.
++    - sistema → entrada/`sistema`; nunca mexe no estado da conversa.
++    - loja que não corresponde a nenhuma saída nossa → alguém digitou no Gestor: saída/`loja_gestor`,
++      conversa em modo humano e deixa de aguardar.
++    """
++    novos = 0
++    with transaction.atomic():
++        conversa, _ = ConversaChat.objects.select_for_update().get_or_create(
++            pedido=pedido, defaults={'empresa': pedido.empresa},
++        )
++        proprias = {
++            normalizar(t) for t in MensagemChat.objects.filter(
++                pedido=pedido, direcao='saida', status__in=STATUS_SAIDA_PROPRIA,
++            ).values_list('texto', flat=True)
++        }
++        agora = timezone.now()
++        for b in baloes:
++            autor, texto, horario = b['autor'], b['texto'], b['horario']
++            if autor == 'loja' and normalizar(texto) in proprias:
++                continue  # eco de mensagem enviada pelo CRM
++            h = hash_entrada(pedido.pk, autor, texto, horario)
++            if MensagemChat.objects.filter(hash_entrada=h).exists():
++                continue
++            direcao, origem = {
++                'cliente': ('entrada', 'cliente'), 'sistema': ('entrada', 'sistema'),
++                'loja': ('saida', 'loja_gestor'),
++            }[autor]
++            try:
++                with transaction.atomic():
++                    MensagemChat.objects.create(
++                        empresa=pedido.empresa, pedido=pedido, direcao=direcao, origem=origem, texto=texto,
++                        status='recebida' if direcao == 'entrada' else 'enviada',
++                        enviado_em=agora if direcao == 'saida' else None, hash_entrada=h,
++                    )
++            except IntegrityError:
++                continue  # corrida entre dois requests: o hash único venceu
++            novos += 1
++            if autor == 'cliente':
++                conversa.aguardando_humano = True
++                conversa.ultima_entrada_em = agora
++            elif autor == 'loja':
++                conversa.aguardando_humano = False
++                conversa.modo = 'humano'
++        conversa.save()
++    return novos
+diff --git a/atendimento/migrations/0007_leitura_chat_conversa.py b/atendimento/migrations/0007_leitura_chat_conversa.py
+new file mode 100644
+index 0000000..80c3d65
+--- /dev/null
++++ b/atendimento/migrations/0007_leitura_chat_conversa.py
+@@ -0,0 +1,38 @@
++# Generated by Django 4.2.30 on 2026-11-01 14:24
++
++from django.db import migrations, models
++import django.db.models.deletion
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('empresas', '0003_modulos_ocultos_fase5'),
++        ('ifood', '0010_pedidoifood_coletado_em_and_more'),
++        ('atendimento', '0006_configuracaoatendimento_ultimo_reinicio_chromium_em'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='configuracaoatendimento',
++            name='leitura_chat_ativa',
++            field=models.BooleanField(default=False),
++        ),
++        migrations.CreateModel(
++            name='ConversaChat',
++            fields=[
++                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++                ('modo', models.CharField(choices=[('bot', 'Bot'), ('humano', 'Humano')], default='bot', max_length=6)),
++                ('aguardando_humano', models.BooleanField(default=False)),
++                ('ultima_entrada_em', models.DateTimeField(blank=True, null=True)),
++                ('criado_em', models.DateTimeField(auto_now_add=True)),
++                ('atualizado_em', models.DateTimeField(auto_now=True)),
++                ('empresa', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='conversas_chat', to='empresas.empresa')),
++                ('pedido', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name='conversa_chat', to='ifood.pedidoifood')),
++            ],
++            options={
++                'ordering': ['-aguardando_humano', '-ultima_entrada_em', '-id'],
++                'indexes': [models.Index(fields=['empresa', 'aguardando_humano'], name='atendimento_empresa_4e76a7_idx')],
++            },
++        ),
++    ]
+diff --git a/atendimento/models.py b/atendimento/models.py
+index 23f6432..5fb878d 100644
+--- a/atendimento/models.py
++++ b/atendimento/models.py
+@@ -34,6 +34,9 @@ class ConfiguracaoAtendimento(models.Model):
+ 
+     empresa = models.OneToOneField(Empresa, on_delete=models.PROTECT, related_name='config_atendimento')
+     chat_ativo = models.BooleanField(default=False)
++    # Leitura das mensagens do cliente (Fase 5A). Nasce False e nunca é ligada por migration/seed:
++    # ler uma conversa a marca como lida no Gestor da loja.
++    leitura_chat_ativa = models.BooleanField(default=False)
+     janela_maxima_horas = models.PositiveIntegerField(default=6)
+     expiracao_minutos = models.PositiveIntegerField(default=20)
+     atraso_tolerancia_min = models.PositiveIntegerField(default=10)
+@@ -169,6 +172,31 @@ class MensagemChat(models.Model):
+         return f'MensagemChat #{self.pk} ({self.gatilho or self.direcao}, {self.status})'
+ 
+ 
++class ConversaChat(models.Model):
++    """Estado da conversa de um pedido iFood (Fase 5). Sem DELETE.
++
++    `modo='humano'` (alguém da equipe digitou direto no Gestor) vale até o atendente devolver pela tela.
++    `aguardando_humano` = última coisa dita foi do cliente e ninguém da loja respondeu depois.
++    """
++
++    MODO_CHOICES = [('bot', 'Bot'), ('humano', 'Humano')]
++
++    pedido = models.OneToOneField(PedidoIFood, on_delete=models.PROTECT, related_name='conversa_chat')
++    empresa = models.ForeignKey(Empresa, on_delete=models.PROTECT, related_name='conversas_chat')
++    modo = models.CharField(max_length=6, choices=MODO_CHOICES, default='bot')
++    aguardando_humano = models.BooleanField(default=False)
++    ultima_entrada_em = models.DateTimeField(null=True, blank=True)
++    criado_em = models.DateTimeField(auto_now_add=True)
++    atualizado_em = models.DateTimeField(auto_now=True)
++
++    class Meta:
++        ordering = ['-aguardando_humano', '-ultima_entrada_em', '-id']
++        indexes = [models.Index(fields=['empresa', 'aguardando_humano'])]
++
++    def __str__(self):
++        return f'ConversaChat #{self.pedido_id} ({self.modo})'
++
++
+ def hash_token(token):
+     return hashlib.sha256(token.encode('utf-8')).hexdigest()
+ 
+diff --git a/atendimento/serializers.py b/atendimento/serializers.py
+index 2a006e4..16413de 100644
+--- a/atendimento/serializers.py
++++ b/atendimento/serializers.py
+@@ -3,7 +3,7 @@ from rest_framework import serializers
+ from empresas.models import Empresa
+ 
+ from .models import (
+-    ConfiguracaoAtendimento, ConfiguracaoExtensao, MensagemChat, ModeloMensagemChat,
++    ConfiguracaoAtendimento, ConfiguracaoExtensao, ConversaChat, MensagemChat, ModeloMensagemChat,
+     TelefoneAlertaAtendimento, TokenExtensao,
+ )
+ 
+@@ -98,3 +98,21 @@ class TelefoneAlertaAtendimentoSerializer(serializers.ModelSerializer):
+     class Meta:
+         model = TelefoneAlertaAtendimento
+         fields = ['id', 'numero', 'nome', 'ativo', 'criado_em']
++
++
++class ConversaChatSerializer(serializers.ModelSerializer):
++    display_id = serializers.CharField(source='pedido.display_id', read_only=True)
++    cliente_nome = serializers.CharField(source='pedido.cliente_nome', read_only=True)
++    pedido_status = serializers.CharField(source='pedido.status', read_only=True)
++    ultima_texto = serializers.CharField(read_only=True, default='')
++    ultima_direcao = serializers.CharField(read_only=True, default='')
++    ultima_origem = serializers.CharField(read_only=True, default='')
++    ultima_em = serializers.DateTimeField(read_only=True, default=None)
++
++    class Meta:
++        model = ConversaChat
++        fields = [
++            'id', 'pedido', 'display_id', 'cliente_nome', 'pedido_status', 'modo', 'aguardando_humano',
++            'ultima_entrada_em', 'ultima_texto', 'ultima_direcao', 'ultima_origem', 'ultima_em',
++        ]
++        read_only_fields = fields
+diff --git a/atendimento/tests.py b/atendimento/tests.py
+index 1f46b4e..986c9e0 100644
+--- a/atendimento/tests.py
++++ b/atendimento/tests.py
+@@ -877,3 +877,202 @@ class ReinicioChromiumTests(FilaParadaTests):
+         self.assertEqual(n.call_count, 1)
+         self.cfg.refresh_from_db()
+         self.assertIsNone(self.cfg.ultimo_reinicio_chromium_em)
++
++
++URL_RECEBIDAS = '/api/v1/atendimento/extensao/mensagens-recebidas/'
++
++
++class LeituraChatTests(TestCase):
++    """Fase 5A: leitura das mensagens do cliente (sem IA)."""
++
++    def setUp(self):
++        self.emp = Empresa.get_padrao()
++        self.cfg = ConfiguracaoAtendimento.get(self.emp)
++        self.tok, self.raw = TokenExtensao.criar('Caixa', [self.emp])
++        self.api = _client_extensao(self.raw)
++        self.pedido = _pedido(display_id='6733')
++
++    def _enviar(self, mensagens, display_id='6733', api=None):
++        return (api or self.api).post(URL_RECEBIDAS, {'display_id': display_id, 'mensagens': mensagens}, format='json')
++
++    def _ligar_leitura(self):
++        self.cfg.leitura_chat_ativa = True
++        self.cfg.save()
++
++    def test_nasce_desligada_e_config_da_extensao_reflete(self):
++        self.assertFalse(self.cfg.leitura_chat_ativa)
++        self.assertFalse(self.api.get('/api/v1/atendimento/extensao/config/').data['leitura_ativa'])
++        self._ligar_leitura()
++        self.assertTrue(self.api.get('/api/v1/atendimento/extensao/config/').data['leitura_ativa'])
++
++    def test_leitura_ligada_so_vale_para_empresa_do_token(self):
++        outra = _empresa()
++        c = ConfiguracaoAtendimento.get(outra)
++        c.leitura_chat_ativa = True
++        c.save()
++        self.assertFalse(self.api.get('/api/v1/atendimento/extensao/config/').data['leitura_ativa'])
++
++    def test_desligada_nao_grava_nada(self):
++        r = self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:00'}])
++        self.assertEqual(r.status_code, 204)
++        self.assertEqual(MensagemChat.objects.count(), 0)
++
++    def test_payload_invalido_da_400(self):
++        self._ligar_leitura()
++        self.assertEqual(self._enviar([]).status_code, 400)
++        self.assertEqual(self._enviar([{'autor': 'robo', 'texto': 'x'}]).status_code, 400)
++        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x'}], display_id='').status_code, 400)
++
++    def test_grava_cliente_e_sistema_e_marca_aguardando(self):
++        self._ligar_leitura()
++        self._enviar([
++            {'autor': 'sistema', 'texto': 'Sua loja demora', 'horario': '12:00'},
++            {'autor': 'cliente', 'texto': 'cadê meu pedido?', 'horario': '12:01'},
++        ])
++        cli = MensagemChat.objects.get(origem='cliente')
++        self.assertEqual((cli.direcao, cli.status), ('entrada', 'recebida'))
++        self.assertEqual(MensagemChat.objects.get(origem='sistema').direcao, 'entrada')
++        conv = self.pedido.conversa_chat
++        self.assertTrue(conv.aguardando_humano)
++        self.assertEqual(conv.modo, 'bot')
++        self.assertIsNotNone(conv.ultima_entrada_em)
++
++    def test_so_sistema_nao_aguarda_humano(self):
++        self._ligar_leitura()
++        self._enviar([{'autor': 'sistema', 'texto': 'aviso', 'horario': '12:00'}])
++        self.assertFalse(self.pedido.conversa_chat.aguardando_humano)
++
++    def test_mesma_leitura_duas_vezes_nao_duplica(self):
++        self._ligar_leitura()
++        msgs = [{'autor': 'cliente', 'texto': 'oi', 'horario': '12:01'}]
++        self._enviar(msgs)
++        self._enviar(msgs)
++        self.assertEqual(MensagemChat.objects.filter(origem='cliente').count(), 1)
++
++    def test_mesmo_texto_em_outro_minuto_e_outra_mensagem(self):
++        self._ligar_leitura()
++        self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:01'}])
++        self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:05'}])
++        self.assertEqual(MensagemChat.objects.filter(origem='cliente').count(), 2)
++
++    def test_eco_de_mensagem_enviada_pelo_crm_e_ignorado(self):
++        self._ligar_leitura()
++        MensagemChat.objects.create(
++            empresa=self.emp, pedido=self.pedido, gatilho='manual', origem='manual', status='enviada',
++            texto='Seu pedido  está\nem preparo',
++        )
++        self._enviar([{'autor': 'loja', 'texto': 'Seu pedido está em preparo', 'horario': '12:00'}])
++        self.assertFalse(MensagemChat.objects.filter(origem='loja_gestor').exists())
++        self.assertEqual(self.pedido.conversa_chat.modo, 'bot')
++
++    def test_loja_digitando_no_gestor_poe_em_modo_humano(self):
++        self._ligar_leitura()
++        self._enviar([
++            {'autor': 'cliente', 'texto': 'oi', 'horario': '12:00'},
++            {'autor': 'loja', 'texto': 'já vou ver', 'horario': '12:02'},
++        ])
++        m = MensagemChat.objects.get(origem='loja_gestor')
++        self.assertEqual((m.direcao, m.status), ('saida', 'enviada'))
++        conv = self.pedido.conversa_chat
++        self.assertEqual(conv.modo, 'humano')
++        self.assertFalse(conv.aguardando_humano)  # a loja falou por último
++
++    def test_cliente_depois_da_loja_volta_a_aguardar(self):
++        self._ligar_leitura()
++        self._enviar([{'autor': 'loja', 'texto': 'oi', 'horario': '12:00'}])
++        self._enviar([{'autor': 'cliente', 'texto': 'valeu', 'horario': '12:03'}])
++        conv = self.pedido.conversa_chat
++        self.assertEqual(conv.modo, 'humano')
++        self.assertTrue(conv.aguardando_humano)
++
++    def test_loja_gestor_nao_conta_como_saida_nossa_nem_vira_fila(self):
++        self._ligar_leitura()
++        self._enviar([{'autor': 'loja', 'texto': 'oi', 'horario': '12:00'}])
++        r = self.api.post('/api/v1/atendimento/extensao/fila/reservar/')
++        self.assertEqual(r.status_code, 204)  # origem loja_gestor entra já `enviada`
++
++    def test_pedido_desconhecido_ou_velho_ou_de_outra_empresa_da_204_sem_gravar(self):
++        self._ligar_leitura()
++        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x', 'horario': '1:00'}], display_id='9999').status_code, 204)
++        PedidoIFood.objects.filter(pk=self.pedido.pk).update(ifood_criado_em=timezone.now() - timedelta(hours=30))
++        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x', 'horario': '1:00'}]).status_code, 204)
++        self.assertEqual(MensagemChat.objects.count(), 0)
++
++    def test_resolve_o_pedido_mais_recente_com_o_mesmo_numero(self):
++        self._ligar_leitura()
++        novo = _pedido(order_id='o-novo', display_id='6733', ifood_criado_em=timezone.now() + timedelta(minutes=1))
++        self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:00'}])
++        self.assertEqual(MensagemChat.objects.get(origem='cliente').pedido_id, novo.pk)
++
++    def test_token_nao_grava_em_empresa_fora_do_vinculo(self):
++        outra = _empresa()
++        c = ConfiguracaoAtendimento.get(outra)
++        c.leitura_chat_ativa = True
++        c.save()
++        _pedido(empresa=outra, order_id='o-x', display_id='5555')
++        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x', 'horario': '1:00'}], display_id='5555').status_code, 204)
++        self.assertEqual(MensagemChat.objects.count(), 0)
++
++    def test_heartbeat_guarda_resultado_da_leitura(self):
++        self.api.post('/api/v1/atendimento/extensao/heartbeat/', {
++            'versao': '1.0.6', 'aba_ok': True,
++            'leitura': {'ok': False, 'erro': 'conversa_errada', 'em': '2026-11-01T12:00:00Z'},
++        }, format='json')
++        self.tok.refresh_from_db()
++        self.assertEqual(self.tok.ultimo_diagnostico['leitura']['erro'], 'conversa_errada')
++        self.assertFalse(self.tok.ultimo_diagnostico['leitura']['ok'])
++
++
++class ConversasAPITests(TestCase):
++    def setUp(self):
++        self.emp = Empresa.get_padrao()
++        self.user = _usuario()
++        self.api = _client_usuario(self.user)
++        self.p1 = _pedido(order_id='a', display_id='1111')
++        self.p2 = _pedido(order_id='b', display_id='2222')
++        from atendimento.models import ConversaChat
++        self.c1 = ConversaChat.objects.create(pedido=self.p1, empresa=self.emp, modo='humano')
++        self.c2 = ConversaChat.objects.create(pedido=self.p2, empresa=self.emp, aguardando_humano=True)
++        MensagemChat.objects.create(empresa=self.emp, pedido=self.p2, direcao='entrada', origem='cliente',
++                                    status='recebida', texto='cadê?')
++
++    def test_lista_com_aguardando_humano_primeiro(self):
++        r = self.api.get('/api/v1/atendimento/conversas/')
++        self.assertEqual(r.status_code, 200)
++        itens = r.data['results']
++        self.assertEqual([i['display_id'] for i in itens], ['2222', '1111'])
++        self.assertEqual(itens[0]['ultima_texto'], 'cadê?')
++        self.assertEqual(itens[0]['ultima_origem'], 'cliente')
++
++    def test_filtro_aguardando(self):
++        r = self.api.get('/api/v1/atendimento/conversas/?aguardando_humano=1')
++        self.assertEqual([i['display_id'] for i in r.data['results']], ['2222'])
++
++    def test_exige_login(self):
++        self.assertEqual(APIClient().get('/api/v1/atendimento/conversas/').status_code, 401)
++
++    def test_nao_ve_conversa_de_outra_empresa(self):
++        outra = _empresa()
++        from atendimento.models import ConversaChat
++        ConversaChat.objects.create(pedido=_pedido(empresa=outra, order_id='z', display_id='3333'), empresa=outra)
++        r = self.api.get('/api/v1/atendimento/conversas/')
++        self.assertEqual(len(r.data['results']), 2)
++
++    def test_devolver_para_o_bot_audita(self):
++        r = self.api.post(f'/api/v1/atendimento/conversas/{self.c2.pk}/devolver/')
++        self.assertEqual(r.status_code, 200)
++        self.c2.refresh_from_db()
++        self.assertEqual((self.c2.modo, self.c2.aguardando_humano), ('bot', False))
++        self.assertTrue(LogAuditoria.objects.filter(acao='conversa_devolvida_bot').exists())
++
++    def test_sem_delete_nem_patch(self):
++        # não há rota de detalhe: só lista + devolver/
++        self.assertIn(self.api.delete(f'/api/v1/atendimento/conversas/{self.c1.pk}/').status_code, (404, 405))
++        self.assertIn(self.api.patch(f'/api/v1/atendimento/conversas/{self.c1.pk}/', {'modo': 'bot'}).status_code, (404, 405))
++        self.c1.refresh_from_db()
++        self.assertEqual(self.c1.modo, 'humano')
++
++    def test_mensagem_manual_pelo_crm_limpa_aguardando(self):
++        self.api.post('/api/v1/atendimento/mensagens/manual/', {'pedido': self.p2.pk, 'texto': 'oi!'})
++        self.c2.refresh_from_db()
++        self.assertFalse(self.c2.aguardando_humano)
+diff --git a/atendimento/urls.py b/atendimento/urls.py
+index 281f187..7523e3b 100644
+--- a/atendimento/urls.py
++++ b/atendimento/urls.py
+@@ -2,13 +2,14 @@ from django.urls import include, path
+ from rest_framework.routers import DefaultRouter
+ 
+ from .views import (
+-    ConfiguracaoAtendimentoView, ConfiguracaoExtensaoView, ExtensaoConfigView, ExtensaoHeartbeatView,
+-    ExtensaoReservarView, ExtensaoResultadoView, MensagemChatViewSet, ModeloMensagemChatViewSet,
+-    StatusExtensaoView, TelefoneAlertaAtendimentoViewSet, TokenExtensaoViewSet,
++    ConfiguracaoAtendimentoView, ConfiguracaoExtensaoView, ConversaChatViewSet, ExtensaoConfigView,
++    ExtensaoHeartbeatView, ExtensaoMensagensRecebidasView, ExtensaoReservarView, ExtensaoResultadoView,
++    MensagemChatViewSet, ModeloMensagemChatViewSet, StatusExtensaoView, TelefoneAlertaAtendimentoViewSet, TokenExtensaoViewSet,
+ )
+ 
+ router = DefaultRouter()
+ router.register('modelos', ModeloMensagemChatViewSet, basename='atendimento-modelos')
++router.register('conversas', ConversaChatViewSet, basename='atendimento-conversas')
+ router.register('mensagens', MensagemChatViewSet, basename='atendimento-mensagens')
+ router.register('telefones-alerta', TelefoneAlertaAtendimentoViewSet, basename='atendimento-telefones-alerta')
+ router.register('tokens', TokenExtensaoViewSet, basename='atendimento-tokens')
+@@ -16,6 +17,7 @@ router.register('tokens', TokenExtensaoViewSet, basename='atendimento-tokens')
+ urlpatterns = [
+     path('extensao/config/', ExtensaoConfigView.as_view()),
+     path('extensao/heartbeat/', ExtensaoHeartbeatView.as_view()),
++    path('extensao/mensagens-recebidas/', ExtensaoMensagensRecebidasView.as_view()),
+     path('extensao/fila/reservar/', ExtensaoReservarView.as_view()),
+     path('extensao/fila/<int:pk>/resultado/', ExtensaoResultadoView.as_view()),
+     path('configuracao/', ConfiguracaoAtendimentoView.as_view()),
+diff --git a/atendimento/views.py b/atendimento/views.py
+index 633d48b..3e5ac91 100644
+--- a/atendimento/views.py
++++ b/atendimento/views.py
+@@ -2,7 +2,7 @@ from datetime import timedelta
+ from types import SimpleNamespace
+ 
+ from django.db import transaction
+-from django.db.models import Q
++from django.db.models import OuterRef, Q, Subquery
+ from django.shortcuts import get_object_or_404
+ from django.utils import timezone
+ from rest_framework import mixins, status, viewsets
+@@ -23,11 +23,12 @@ from usuarios.permissions import IsAdminRole
+ from .authentication import TokenExtensaoAuthentication, TokenExtensaoValido
+ from .models import (
+     ERROS_REPETIVEIS, INTERVALOS_NOVA_TENTATIVA_SEGUNDOS, ConfiguracaoAtendimento, ConfiguracaoExtensao,
+-    MensagemChat, ModeloMensagemChat, TelefoneAlertaAtendimento, TokenExtensao,
++    ConversaChat, MensagemChat, ModeloMensagemChat, TelefoneAlertaAtendimento, TokenExtensao,
+ )
++from .conversa import limpar_baloes, registrar_baloes, resolver_pedido
+ from .render import renderizar
+ from .serializers import (
+-    ConfiguracaoAtendimentoSerializer, ConfiguracaoExtensaoSerializer, MensagemChatSerializer,
++    ConfiguracaoAtendimentoSerializer, ConfiguracaoExtensaoSerializer, ConversaChatSerializer, MensagemChatSerializer,
+     MensagemManualSerializer, ModeloMensagemChatSerializer, PreviewSerializer,
+     TelefoneAlertaAtendimentoSerializer, TokenExtensaoSerializer,
+ )
+@@ -84,6 +85,10 @@ class ExtensaoConfigView(ExtensaoBaseView):
+     def get(self, request):
+         cfg = ConfiguracaoExtensao.get()
+         return Response({
++            # Sem nenhuma empresa do token com a leitura ligada, a extensão não abre conversa nenhuma.
++            'leitura_ativa': ConfiguracaoAtendimento.objects.filter(
++                empresa__in=request.auth.empresas.all(), leitura_chat_ativa=True,
++            ).exists(),
+             'intervalo_segundos': cfg.intervalo_segundos,
+             'pausa_interacao_segundos': cfg.pausa_interacao_segundos,
+             'seletores': cfg.seletores,
+@@ -103,6 +108,13 @@ class ExtensaoHeartbeatView(ExtensaoBaseView):
+             'seletores_ok': d.get('seletores_ok') if isinstance(d.get('seletores_ok'), dict) else {},
+             'url': str(d.get('url', ''))[:300],
+         }
++        leitura = d.get('leitura')
++        if isinstance(leitura, dict):  # resultado da última tentativa de leitura (nunca vira falha de fila)
++            token.ultimo_diagnostico['leitura'] = {
++                'ok': bool(leitura.get('ok')),
++                'erro': str(leitura.get('erro') or '')[:80],
++                'em': str(leitura.get('em') or '')[:40],
++            }
+         token.save(update_fields=['ultimo_heartbeat', 'versao_extensao', 'ultimo_diagnostico'])
+         return Response(status=status.HTTP_204_NO_CONTENT)
+ 
+@@ -140,6 +152,25 @@ class ExtensaoReservarView(ExtensaoBaseView):
+         })
+ 
+ 
++class ExtensaoMensagensRecebidasView(ExtensaoBaseView):
++    """Só grava e responde 204 — nenhuma chamada de IA dentro do request da extensão."""
++
++    def post(self, request):
++        d = request.data
++        display_id = str(d.get('display_id') or '').strip()
++        baloes = limpar_baloes(d.get('mensagens'))
++        if not display_id or baloes is None:
++            return Response({'detail': 'Informe display_id e ao menos uma mensagem válida.'}, status=400)
++        empresas_ids = list(request.auth.empresas.values_list('id', flat=True))
++        pedido = resolver_pedido(display_id, empresas_ids)
++        if pedido is None:
++            return Response(status=status.HTTP_204_NO_CONTENT)  # pedido fora da janela/do token: nada a gravar
++        if not ConfiguracaoAtendimento.get(pedido.empresa).leitura_chat_ativa:
++            return Response(status=status.HTTP_204_NO_CONTENT)
++        registrar_baloes(pedido, baloes)
++        return Response(status=status.HTTP_204_NO_CONTENT)
++
++
+ def _pode_tentar_de_novo(msg, agora):
+     """Só falha ANTES de enviar, dentro do limite de tentativas e da validade da mensagem."""
+     if msg.erro not in ERROS_REPETIVEIS:
+@@ -283,6 +314,8 @@ class MensagemChatViewSet(CrmAuthMixin, mixins.ListModelMixin, viewsets.GenericV
+         msg = enfileirar(pedido, 'manual', origem='manual', texto=ser.validated_data['texto'], autor=request.user)
+         if msg is None:
+             return Response({'detail': 'Não foi possível enfileirar a mensagem.'}, status=500)
++        # a equipe respondeu pelo CRM: a conversa deixa de aguardar humano
++        ConversaChat.objects.filter(pedido=pedido).update(aguardando_humano=False)
+         return Response(MensagemChatSerializer(msg).data, status=201)
+ 
+     @action(detail=True, methods=['post'], url_path='cancelar')
+@@ -308,6 +341,42 @@ class MensagemChatViewSet(CrmAuthMixin, mixins.ListModelMixin, viewsets.GenericV
+         return Response(MensagemChatSerializer(nova).data, status=201)
+ 
+ 
++class ConversaChatViewSet(CrmAuthMixin, mixins.ListModelMixin, viewsets.GenericViewSet):
++    """Sem DELETE/PUT/PATCH — o único estado editável é devolver a conversa para o bot."""
++    serializer_class = ConversaChatSerializer
++
++    def get_queryset(self):
++        empresa = _empresa_validada(self.request)
++        ultima = MensagemChat.objects.filter(pedido=OuterRef('pedido')).order_by('-criado_em', '-id')
++        qs = (
++            ConversaChat.objects.filter(empresa=empresa).select_related('pedido')
++            .annotate(
++                ultima_texto=Subquery(ultima.values('texto')[:1]),
++                ultima_direcao=Subquery(ultima.values('direcao')[:1]),
++                ultima_origem=Subquery(ultima.values('origem')[:1]),
++                ultima_em=Subquery(ultima.values('criado_em')[:1]),
++            )
++        )
++        p = self.request.query_params
++        if p.get('aguardando_humano') in ('1', 'true'):
++            qs = qs.filter(aguardando_humano=True)
++        if p.get('modo') in ('bot', 'humano'):
++            qs = qs.filter(modo=p['modo'])
++        return qs.order_by('-aguardando_humano', '-ultima_em', '-id')
++
++    @action(detail=True, methods=['post'], url_path='devolver')
++    def devolver(self, request, pk=None):
++        conversa = self.get_object()
++        antes = {'modo': conversa.modo, 'aguardando_humano': conversa.aguardando_humano}
++        conversa.modo = 'bot'
++        conversa.aguardando_humano = False
++        conversa.save(update_fields=['modo', 'aguardando_humano', 'atualizado_em'])
++        registrar(request.user, LogAuditoria.ACAO_CONVERSA_DEVOLVIDA_BOT,
++                  detalhes={'pedido': conversa.pedido_id, 'display_id': conversa.pedido.display_id, 'antes': antes},
++                  request=request)
++        return Response(self.get_serializer(self.get_queryset().get(pk=conversa.pk)).data)
++
++
+ class StatusExtensaoView(CrmAuthMixin, APIView):
+     def get(self, request):
+         empresa = _empresa_validada(request)
+@@ -322,6 +391,7 @@ class StatusExtensaoView(CrmAuthMixin, APIView):
+             'online': online, 'ultimo_heartbeat': t.ultimo_heartbeat, 'versao': t.versao_extensao,
+             'aba_visivel': (t.ultimo_diagnostico or {}).get('aba_visivel', True),
+             'seletores_ok': (t.ultimo_diagnostico or {}).get('seletores_ok', {}),
++            'leitura': (t.ultimo_diagnostico or {}).get('leitura'),
+             # sequência de rota_nao_abriu = sinal de que o iFood mudou a rota do Gestor
+             'falhas_rota_recentes': MensagemChat.objects.filter(
+                 empresa=empresa, status='falha', erro='rota_nao_abriu',
+diff --git a/auditoria/migrations/0019_leitura_chat_conversa.py b/auditoria/migrations/0019_leitura_chat_conversa.py
+new file mode 100644
+index 0000000..b1fed43
+--- /dev/null
++++ b/auditoria/migrations/0019_leitura_chat_conversa.py
+@@ -0,0 +1,18 @@
++# Generated by Django 4.2.30 on 2026-11-01 14:24
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('auditoria', '0018_alter_logauditoria_acao'),
++    ]
++
++    operations = [
++        migrations.AlterField(
++            model_name='logauditoria',
++            name='acao',
++            field=models.CharField(choices=[('login_sucesso', 'Login com sucesso'), ('login_falha', 'Tentativa de login falhou'), ('logout', 'Logout'), ('usuario_criado', 'Usuário criado'), ('usuario_editado', 'Usuário editado'), ('usuario_removido', 'Usuário removido'), ('permissao_alterada', 'Permissão/role alterada'), ('senha_redefinida', 'Senha redefinida'), ('pagamento_registrado', 'Pagamento registrado'), ('pagamento_removido', 'Pagamento removido'), ('contrato_emitido', 'Contrato emitido'), ('contrato_enviado', 'Contrato enviado'), ('aditivo_emitido', 'Aditivo de contrato emitido'), ('aditivo_enviado', 'Aditivo de contrato enviado'), ('ajuste_linear_aplicado', 'Ajuste linear de preços aplicado'), ('ajuste_linear_desfeito', 'Ajuste linear de preços desfeito'), ('preco_materia_atualizado', 'Preço de matéria-prima atualizado'), ('parametros_negocio_alterados', 'Parâmetros de negócio alterados'), ('config_contrato_alterada', 'Configuração de contrato alterada'), ('config_entrega_alterada', 'Configuração de entrega alterada'), ('config_whatsapp_alterada', 'Configuração de WhatsApp alterada'), ('config_alerta_evento_alterada', 'Configuração de alertas de evento alterada'), ('registro_excluido', 'Registro excluído'), ('registro_criado', 'Registro criado'), ('registro_atualizado', 'Registro atualizado'), ('status_alterado', 'Status alterado'), ('item_adicionado', 'Item adicionado'), ('orcamento_convertido_em_evento', 'Orçamento convertido em evento'), ('entrada_estoque_registrada', 'Entrada de estoque registrada'), ('ajuste_inventario_registrado', 'Ajuste de inventário registrado'), ('producao_registrada', 'Produção registrada'), ('config_estoque_alterada', 'Configuração de estoque alterada'), ('entrada_nota_confirmada', 'Entrada de nota fiscal confirmada'), ('config_ia_alterada', 'Configuração de IA alterada'), ('config_financeira_alterada', 'Configuração financeira alterada'), ('baixa_registrada', 'Baixa de conta registrada'), ('conta_pagar_gerada_nota', 'Conta a pagar gerada a partir de nota fiscal'), ('movimento_manual', 'Movimento financeiro manual registrado'), ('config_backup_alterada', 'Configuração de backup alterada'), ('empresa_alternada', 'Empresa ativa alternada'), ('cobranca_config_alterada', 'Configuração de cobrança alterada'), ('cobranca_etapa_criada', 'Etapa da régua de cobrança criada'), ('cobranca_etapa_alterada', 'Etapa da régua de cobrança alterada'), ('cobranca_pausada', 'Régua de cobrança pausada'), ('cobranca_retomada', 'Régua de cobrança retomada'), ('cobranca_ligacao_registrada', 'Ligação de cobrança registrada'), ('config_atendimento_alterada', 'Configuração de atendimento alterada'), ('modelo_atendimento_alterado', 'Mensagem de atendimento alterada'), ('conversa_devolvida_bot', 'Conversa do chat devolvida para o bot'), ('config_extensao_alterada', 'Configuração da extensão alterada'), ('token_extensao_criado', 'Token da extensão criado'), ('token_extensao_revogado', 'Token da extensão revogado'), ('evento_remarcado', 'Evento remarcado'), ('evento_adiado', 'Evento adiado'), ('evento_retomado', 'Evento retomado'), ('adiamento_prorrogado', 'Adiamento prorrogado'), ('adiamento_encerrado', 'Adiamento encerrado')], max_length=40, verbose_name='Ação'),
++        ),
++    ]
+diff --git a/auditoria/models.py b/auditoria/models.py
+index 43e9509..cfbb7c0 100644
+--- a/auditoria/models.py
++++ b/auditoria/models.py
+@@ -52,6 +52,7 @@ class LogAuditoria(models.Model):
+     ACAO_COBRANCA_LIGACAO_REGISTRADA = 'cobranca_ligacao_registrada'
+     ACAO_CONFIG_ATENDIMENTO_ALTERADA = 'config_atendimento_alterada'
+     ACAO_MODELO_ATENDIMENTO_ALTERADO = 'modelo_atendimento_alterado'
++    ACAO_CONVERSA_DEVOLVIDA_BOT = 'conversa_devolvida_bot'
+     ACAO_CONFIG_EXTENSAO_ALTERADA = 'config_extensao_alterada'
+     ACAO_TOKEN_EXTENSAO_CRIADO = 'token_extensao_criado'
+     ACAO_TOKEN_EXTENSAO_REVOGADO = 'token_extensao_revogado'
+@@ -115,6 +116,7 @@ class LogAuditoria(models.Model):
+         (ACAO_COBRANCA_LIGACAO_REGISTRADA, 'Ligação de cobrança registrada'),
+         (ACAO_CONFIG_ATENDIMENTO_ALTERADA, 'Configuração de atendimento alterada'),
+         (ACAO_MODELO_ATENDIMENTO_ALTERADO, 'Mensagem de atendimento alterada'),
++        (ACAO_CONVERSA_DEVOLVIDA_BOT, 'Conversa do chat devolvida para o bot'),
+         (ACAO_CONFIG_EXTENSAO_ALTERADA, 'Configuração da extensão alterada'),
+         (ACAO_TOKEN_EXTENSAO_CRIADO, 'Token da extensão criado'),
+         (ACAO_TOKEN_EXTENSAO_REVOGADO, 'Token da extensão revogado'),
+diff --git a/extensao-ifood-chat/README.md b/extensao-ifood-chat/README.md
+index ab3a32a..fac11f6 100644
+--- a/extensao-ifood-chat/README.md
++++ b/extensao-ifood-chat/README.md
+@@ -28,6 +28,23 @@ Spec completa: `ATENDIMENTO_IFOOD.md`, Fase 2.
+ - Mexer na aba (clique, tecla, rolagem) pausa a extensão por alguns segundos; se acontecer no meio de
+   um envio, ele é abortado (`interrompido_por_usuario`) e vira `falha` no CRM.
+ 
++## Leitura das mensagens do cliente (1.0.6, Fase 5A)
++
++Desligada por padrão. Só roda se o CRM mandar `leitura_ativa` (Atendimento → Configuração →
++"Ler mensagens do cliente", por empresa). Com tudo desligado a extensão não abre conversa nenhuma para ler.
++
++- Envio tem prioridade: só lê quando `fila/reservar/` devolveu 204, e no máximo **uma conversa por ciclo**.
++- Gatilho: o `aria-label` do botão de conversas diz "N mensagens não lidas" (N > 0). Abre o painel,
++  rola a lista até somar N nos contadores por conversa, abre a primeira com contador, confere o
++  cabeçalho (mesma trava do envio), lê os últimos 10 balões e manda para `mensagens-recebidas/`.
++- Interação humana no meio aborta e fecha o painel. Falha de leitura **não** vira falha de fila: vai
++  no heartbeat (`ultimo_diagnostico.leitura = {ok, erro, em}`) e a próxima tentativa espera 60 s.
++- **Efeito colateral:** abrir a conversa a marca como lida no Gestor. A equipe acompanha pela aba Conversas do CRM.
++- Erros de leitura: `sem_conversa_nao_lida`, `conversa_errada`, `conversa_nao_identificada`,
++  `painel_nao_abriu`, `conversa_nao_encontrada`, `envio_falhou`, `interrompido_por_usuario`, `excecao`.
++- **Validação no Gestor real:** com uma conversa aberta, "Diagnóstico" do popup mostra em `leitura`
++  os balões que seriam enviados (autor/texto/horário) e os contadores da lista.
++
+ ## Badge do ícone
+ 
+ - **Verde**: conectada, aba designada visível, seletores ok.
+@@ -53,5 +70,6 @@ Os seletores embutidos (`selectors.js`) podem ser sobrescritos **sem reinstalar*
+ | `content.js` | Relógio, fluxos de abrir conversa, trava de conversa errada, envio |
+ | `background.js` | Service worker: toda a rede, aba designada, badge |
+ | `selectors.js` | Seletores embutidos (fallback) |
++| `leitura.js` | Funções puras da leitura (contador de não lida, balões, autor); testes em `tests/leitura.test.js` (`node --test extensao-ifood-chat/tests/`) |
+ | `espera.js` | `waitUntil` imune a timers esticados (aba oculta/coberta); testes em `tests/` (`node --test extensao-ifood-chat/tests/espera.test.js`) |
+ | `popup.*` | Configuração, status, escolha da aba, diagnóstico |
+diff --git a/extensao-ifood-chat/background.js b/extensao-ifood-chat/background.js
+index abc3ee2..fd60cd7 100644
+--- a/extensao-ifood-chat/background.js
++++ b/extensao-ifood-chat/background.js
+@@ -152,6 +152,7 @@ async function tratarMensagem(msg, sender) {
+       return api('config/', { get: true });
+     }
+     case 'RESERVAR': return api('fila/reservar/');
++    case 'MENSAGENS_RECEBIDAS': return api('mensagens-recebidas/', { dados: { display_id: String(msg.display_id || ''), mensagens: msg.mensagens || [] } });
+     case 'RESULTADO': return api(`fila/${Number(msg.id)}/resultado/`, { dados: { ok: !!msg.ok, passos: msg.passos || [], erro: msg.erro || '' } });
+ 
+     // popup
+diff --git a/extensao-ifood-chat/content.js b/extensao-ifood-chat/content.js
+index 39e9b8a..8e75579 100644
+--- a/extensao-ifood-chat/content.js
++++ b/extensao-ifood-chat/content.js
+@@ -6,6 +6,10 @@
+  * escreve, envia e reporta. Toda a rede passa pelo background (CORS).
+  *
+  * Entrega no máximo uma vez: qualquer dúvida vira falha/incerta, nunca reenvio automático.
++ *
++ * Leitura (Fase 5A, só com `leitura_ativa` vindo do CRM): quando a fila de envio está vazia e o Gestor
++ * mostra mensagens não lidas, abre UMA conversa por ciclo, lê os últimos balões e manda ao CRM.
++ * Envio sempre tem prioridade. Falha de leitura vai no heartbeat, nunca vira falha de fila.
+  */
+ (() => {
+   if (window.__ORTEX_CHAT__) return;
+@@ -35,6 +39,12 @@
+   };
+ 
+   const CFG = { intervalo_segundos: 5, pausa_interacao_segundos: 15 };
++  const LEITURA = window.ORTEX_LEITURA;
++  const LEITURA_BACKOFF_MS = 60_000; // depois de uma leitura que falhou, espera antes de tentar de novo
++  const BALOES_POR_LEITURA = 10;
++  let leituraAtiva = false;           // CRM: alguma empresa do token com `leitura_chat_ativa`
++  let leituraBackoffAte = 0;
++  let ultimaLeitura = null;           // {ok, erro, em} — vai no heartbeat
+   const HEARTBEAT_MS = 30_000;
+   const CONFIG_MS = 5 * 60_000;
+ 
+@@ -190,8 +200,8 @@
+     if (!input.el) { passos.push('rota: campo de mensagem não apareceu'); throw new FluxoErro('rota_nao_abriu'); }
+   }
+ 
+-  /** Reserva: painel "Conversas" → h2 "#NNNN" na lista virtual. Só acha pedido que já tem conversa. */
+-  async function abrirPelaLista(displayId, passos) {
++  /** Abre o painel "Conversas" e devolve o elemento do título. */
++  async function abrirPainel(passos) {
+     const botao = queryFirst('chatToggleButton');
+     if (!botao.el) { passos.push('lista: botão de conversas não encontrado'); throw new FluxoErro('painel_nao_abriu'); }
+     botao.el.click();
+@@ -199,7 +209,27 @@
+     const titulo = await waitUntil(tituloPainel, T.abrirPainel);
+     if (!titulo) { passos.push('lista: título "Conversas" não apareceu'); throw new FluxoErro('painel_nao_abriu'); }
+     passos.push('lista: painel aberto');
++    return titulo;
++  }
+ 
++  /** Rolagem da lista do painel: sobe do título até um ancestral com a área rolável visível. */
++  function scrollDoPainel(titulo) {
++    let no = titulo; let scroll = null;
++    for (let i = 0; i < 10 && no.parentElement && !scroll; i++) {
++      no = no.parentElement;
++      scroll = queryAll('conversationListScroll', no).els.find((s) => isVisible(s) && s.scrollHeight > s.clientHeight) || null;
++    }
++    return scroll;
++  }
++
++  /** Reserva: painel "Conversas" → h2 "#NNNN" na lista virtual. Só acha pedido que já tem conversa. */
++  async function abrirPelaLista(displayId, passos) {
++    const titulo = await abrirPainel(passos);
++    await abrirItemDaLista(displayId, titulo, passos);
++  }
++
++  /** Com o painel aberto: acha o item "#NNNN" (rolando a lista virtual, se preciso), clica e espera a conversa. */
++  async function abrirItemDaLista(displayId, titulo, passos) {
+     const alvo = `#${displayId}`;
+     const acharItem = () => {
+       for (const e of queryAll('conversationOrderNumber').els) {
+@@ -216,11 +246,7 @@
+ 
+     let item = await waitUntil(acharItem, T.abrirPainel);
+     if (!item) {
+-      let no = titulo; let scroll = null;
+-      for (let i = 0; i < 10 && no.parentElement && !scroll; i++) {
+-        no = no.parentElement;
+-        scroll = queryAll('conversationListScroll', no).els.find((s) => isVisible(s) && s.scrollHeight > s.clientHeight) || null;
+-      }
++      const scroll = scrollDoPainel(titulo);
+       if (scroll) {
+         scroll.scrollTop = 0;
+         for (let i = 0; i < 15 && !item; i++) {
+@@ -324,6 +350,107 @@
+     }
+   }
+ 
++  // ── Leitura de mensagens do cliente (Fase 5A) ─────────────────────────────
++
++  /** Itens visíveis da lista de conversas: [{numero, contador}] na ordem da tela. */
++  function itensVisiveis() {
++    const r = [];
++    for (const e of queryAll('conversationOrderNumber').els) {
++      const n = numeroDeRotulo(e.textContent);
++      if (!n || e.textContent.trim() !== `#${n}` || !isVisible(e)) continue;
++      const item = itemDaLista(e);
++      r.push({ numero: n, contador: item ? LEITURA.contadorDoItem(item) : 0 });
++    }
++    return r;
++  }
++
++  /**
++   * Rola a lista virtual do topo até somar `total` nos contadores ou chegar ao fim.
++   * Devolve o número (#NNNN) do primeiro item com contador > 0, ou null.
++   */
++  async function varrerNaoLidas(titulo, total, passos) {
++    const vistos = new Map(); // numero → contador, em ordem de aparição (topo primeiro)
++    const scroll = scrollDoPainel(titulo);
++    if (scroll) { scroll.scrollTop = 0; await sleep(T.scrollPasso); }
++    let soma = 0;
++    for (let i = 0; i < 40; i++) {
++      checarInterrupcao();
++      for (const { numero, contador } of itensVisiveis()) if (contador > (vistos.get(numero) || 0) || !vistos.has(numero)) vistos.set(numero, contador);
++      soma = Array.from(vistos.values()).reduce((a, b) => a + b, 0);
++      if (soma >= total || !scroll) break;
++      const antes = scroll.scrollTop;
++      scroll.scrollTop += 250;
++      await sleep(T.scrollPasso);
++      if (scroll.scrollTop === antes) break; // fim da lista
++    }
++    passos.push(`leitura: ${vistos.size} conversa(s) na lista, ${soma} de ${total} não lida(s) contadas`);
++    for (const [numero, contador] of vistos) if (contador > 0) return numero;
++    return null;
++  }
++
++  const paneVisivel = () => queryAll('conversationPane').els.find(isVisible) || null;
++
++  async function enviarBaloes(displayId, mensagens) {
++    for (let tentativa = 0; tentativa < 2; tentativa++) {
++      const r = await bg({ type: 'MENSAGENS_RECEBIDAS', display_id: displayId, mensagens });
++      if (r?.ok) return true;
++      await sleep(1000);
++    }
++    return false;
++  }
++
++  /**
++   * UMA conversa por chamada. Só roda com a fila de envio vazia (quem chama garante).
++   * Trava de conversa errada igual à do envio; interação humana aborta e fecha o painel.
++   */
++  async function lerUmaConversa() {
++    const botao = queryFirst('chatToggleButton').el;
++    const total = LEITURA.naoLidasDoLabel(botao && botao.getAttribute('aria-label'));
++    if (!total || Date.now() < leituraBackoffAte) return;
++
++    const passos = [];
++    const log = (p) => { LOG('leitura', p); passos.push(p); };
++    fluxoIniciadoEm = Date.now();
++    let resultado;
++    try {
++      await limparEstado();
++      checarInterrupcao();
++      const titulo = await abrirPainel({ push: log });
++      const alvo = await varrerNaoLidas(titulo, total, { push: log });
++      if (!alvo) throw new FluxoErro('sem_conversa_nao_lida');
++      await abrirItemDaLista(alvo, titulo, { push: log });
++
++      const aberto = await waitUntil(numeroDaConversaAberta, 2000);
++      if (!aberto) throw new FluxoErro('conversa_nao_identificada');
++      if (aberto !== alvo) { log(`ABORTADO: conversa aberta é #${aberto}, esperado #${alvo}`); throw new FluxoErro('conversa_errada'); }
++      log(`conferido: conversa #${aberto}`);
++
++      const pane = await waitUntil(() => {
++        const p = paneVisivel();
++        return p && LEITURA.baloes(p, { max: BALOES_POR_LEITURA }).length ? p : null;
++      }, 3000);
++      const mensagens = pane ? LEITURA.baloes(pane, { max: BALOES_POR_LEITURA }) : [];
++      checarInterrupcao();
++      if (!mensagens.length) log('conversa sem balões legíveis');
++      else if (!(await enviarBaloes(alvo, mensagens))) throw new FluxoErro('envio_falhou');
++      else log(`${mensagens.length} balão(ões) enviado(s) ao CRM`);
++      resultado = { ok: true, erro: '' };
++      leituraBackoffAte = 0;
++    } catch (e) {
++      const codigo = e instanceof FluxoErro ? e.codigo : 'excecao';
++      if (!(e instanceof FluxoErro)) LOG('exceção na leitura', e);
++      log(`erro: ${codigo}`);
++      resultado = { ok: false, erro: codigo };
++      // interrupção humana não é defeito: o ciclo já fica pausado por `humanoRecente()`
++      leituraBackoffAte = codigo === 'interrompido_por_usuario' ? 0 : Date.now() + LEITURA_BACKOFF_MS;
++    } finally {
++      fluxoIniciadoEm = 0;
++      await limparEstado();
++    }
++    ultimaLeitura = { ...resultado, em: new Date().toISOString() };
++    if (!resultado.ok) await heartbeat();
++  }
++
+   // ── Heartbeat e diagnóstico leve ──────────────────────────────────────────
+ 
+   /** Cada chave testada sem clicar em nada. Só inclui chaves que fazem sentido na tela atual. */
+@@ -353,7 +480,7 @@
+   async function heartbeat() {
+     ultimoHeartbeat = Date.now();
+     const ok = seletoresOk();
+-    await bg({ type: 'HEARTBEAT', dados: { aba_ok: ok.chatToggleButton === true, aba_visivel: visivel(), seletores_ok: ok, url: location.href.split('?')[0] } });
++    await bg({ type: 'HEARTBEAT', dados: { aba_ok: ok.chatToggleButton === true, aba_visivel: visivel(), seletores_ok: ok, url: location.href.split('?')[0], ...(ultimaLeitura ? { leitura: ultimaLeitura } : {}) } });
+     await bg({ type: 'ESTADO', ...nivelEstado(ok, humanoRecente()), visivel: visivel(), seletores_ok: ok });
+   }
+ 
+@@ -369,6 +496,7 @@
+     if (d.tempos_ms && typeof d.tempos_ms === 'object') {
+       for (const [k, v] of Object.entries(d.tempos_ms)) if (Number.isFinite(v) && v >= 0) T[k] = v;
+     }
++    leituraAtiva = d.leitura_ativa === true;
+     const novo = Number(d.intervalo_segundos) || CFG.intervalo_segundos;
+     CFG.pausa_interacao_segundos = Number(d.pausa_interacao_segundos) || CFG.pausa_interacao_segundos;
+     if (novo !== CFG.intervalo_segundos) { CFG.intervalo_segundos = novo; reiniciarRelogio(); }
+@@ -401,10 +529,12 @@
+       if (humanoRecente()) return;
+ 
+       // Esvazia a fila em série: uma mensagem por vez, 2,5 s entre elas.
++      let filaVazia = false;
+       for (;;) {
+         if (humanoRecente()) return;
+         const r = await bg({ type: 'RESERVAR' });
+-        if (!r?.ok || r.status === 204 || !r.dados) return;
++        if (!r?.ok) return; // erro de rede/token: nada de ler
++        if (r.status === 204 || !r.dados) { filaVazia = true; break; }
+         const m = r.dados;
+         LOG('processando', m.id, `#${m.display_id}`);
+         const res = await processar(m, ctx.modoSeguro);
+@@ -413,6 +543,8 @@
+         await heartbeat();
+         await sleep(T.entreMensagens);
+       }
++      // Envio tem prioridade: só lê quando reservar/ devolveu 204, no máximo UMA conversa por ciclo.
++      if (filaVazia && leituraAtiva && !humanoRecente()) await lerUmaConversa();
+     } catch (e) {
+       LOG('erro no ciclo', e);
+     } finally {
+@@ -450,7 +582,7 @@
+   /** Item clicável da lista de conversas: ancestral com position:absolute do h2 "#NNNN". */
+   function itemDaLista(h2) {
+     for (let el = h2.parentElement; el && el !== document.body; el = el.parentElement) {
+-      if (getComputedStyle(el).position === 'absolute') return el;
++      if ((el.style && el.style.position === 'absolute') || getComputedStyle(el).position === 'absolute') return el;
+     }
+     return null;
+   }
+@@ -509,6 +641,14 @@
+       numeroConversaAberta: numeroDaConversaAberta(),
+       painelConversasAberto: !!tituloPainel(),
+       itensConversas: itensConversas(),
++      // Fase 5A (só leitura): o que a leitura veria agora, para validar no Gestor real
++      leitura: {
++        leituraAtivaNoCrm: leituraAtiva,
++        naoLidasTotal: LEITURA.naoLidasDoLabel((queryFirst('chatToggleButton').el || { getAttribute: () => '' }).getAttribute('aria-label')),
++        contadoresVisiveis: itensVisiveis(),
++        baloesConversaAberta: paneVisivel() ? LEITURA.baloes(paneVisivel(), { max: BALOES_POR_LEITURA }) : null,
++        ultimaLeitura,
++      },
+       testIds: Array.from(testIds).sort(),
+       botoesAriaLabel: Array.from(new Set(Array.from(document.querySelectorAll('button[aria-label]')).map((b) => resumo(b)['aria-label']))),
+     };
+diff --git a/extensao-ifood-chat/leitura.js b/extensao-ifood-chat/leitura.js
+new file mode 100644
+index 0000000..11accf4
+--- /dev/null
++++ b/extensao-ifood-chat/leitura.js
+@@ -0,0 +1,104 @@
++/**
++ * Leitura de mensagens do cliente (Fase 5A) — funções PURAS sobre a árvore de elementos.
++ *
++ * Só usa `children`, `parentElement`, `textContent` e `getBoundingClientRect()`, então roda no content
++ * script e nos testes de node (com uma árvore falsa). Nunca depende de classe CSS: o iFood gera classes
++ * novas a cada deploy (sc-xyYTU, bHOmIZ...); só estrutura, texto e geometria.
++ */
++(function (raiz) {
++  const HORARIO_RE = /^\d{1,2}:\d{2}$/;
++  const CONTADOR_RE = /^\d+\+?$/;
++  const NAO_LIDAS_RE = /(\d+)\s+mensage(?:m|ns)\s+não\s+lida/i;
++  const ROTULO_SISTEMA = 'ifood';
++  const AVISO_SISTEMA = 'apenas você pode ver essa mensagem';
++  const TOLERANCIA_PX = 4; // diferença menor que isso entre as margens = lado ambíguo
++
++  const texto = (el) => String(el.textContent || '').trim().replace(/\s+/g, ' ');
++  const ehHorario = (el) => HORARIO_RE.test(texto(el));
++
++  /** Elementos-folha (sem filhos elemento) com texto, na ordem do DOM. */
++  function folhas(no) {
++    const out = [];
++    const visitar = (el) => {
++      if (!el.children || !el.children.length) { if (texto(el)) out.push(el); return; }
++      for (const f of el.children) visitar(f);
++    };
++    visitar(no);
++    return out;
++  }
++
++  /** "Você tem 3 mensagens não lidas" → 3. Sem pendência → 0. */
++  function naoLidasDoLabel(ariaLabel) {
++    const m = NAO_LIDAS_RE.exec(String(ariaLabel || ''));
++    return m ? parseInt(m[1], 10) : 0;
++  }
++
++  /**
++   * Contagem de não lidas de UM item da lista de conversas (0 = lida).
++   * A coluna da direita é o pai do nó-folha "HH:MM"; não lida = ali dentro há, além do horário, uma
++   * folha "3" / "99+". Preview e nome (coluna do centro) nunca contam.
++   */
++  function contadorDoItem(item) {
++    const hora = folhas(item).find(ehHorario);
++    if (!hora || !hora.parentElement) return 0;
++    for (const f of folhas(hora.parentElement)) {
++      if (f === hora) continue;
++      const t = texto(f);
++      if (CONTADOR_RE.test(t)) return parseInt(t, 10);
++    }
++    return 0;
++  }
++
++  /** Centro do balão à direita do centro do painel = loja; à esquerda = cliente. Ambíguo → cliente. */
++  function autorPorGeometria(rect, painel) {
++    const dir = painel.right - rect.right;
++    const esq = rect.left - painel.left;
++    return esq - dir > TOLERANCIA_PX ? 'loja' : 'cliente';
++  }
++
++  /**
++   * Últimos `max` balões do painel da conversa, em ordem cronológica.
++   * O DOM vem da mais nova para a mais antiga: pega os `max` primeiros e inverte.
++   * Cada balão = grupo (menor ancestral do "HH:MM" que tem texto próprio, sem outro horário).
++   * Sistema (aviso do iFood, só a loja vê): rótulo "iFood" junto de mais texto, ou o aviso
++   * "Apenas você pode ver essa mensagem".
++   */
++  function baloes(painel, { max = 10 } = {}) {
++    const contaHoras = (no) => folhas(no).filter(ehHorario).length;
++    const rectPainel = painel.getBoundingClientRect();
++    const out = [];
++    for (const h of folhas(painel).filter(ehHorario)) {
++      let grupo = h.parentElement;
++      let corpo = [];
++      while (grupo && grupo !== painel) {
++        const fs = folhas(grupo);
++        if (fs.filter(ehHorario).length > 1) { grupo = null; break; }
++        corpo = fs.filter((f) => !ehHorario(f));
++        if (corpo.length) break;
++        grupo = grupo.parentElement;
++      }
++      if (!grupo || grupo === painel || !corpo.length) continue;
++
++      let largo = grupo;
++      while (largo.parentElement && largo.parentElement !== painel && contaHoras(largo.parentElement) === 1) largo = largo.parentElement;
++      const noLargo = folhas(largo).filter((f) => !ehHorario(f));
++      const ehRotulo = (f) => texto(f).toLowerCase() === ROTULO_SISTEMA;
++      const ehAviso = (f) => texto(f).toLowerCase().includes(AVISO_SISTEMA);
++      const temAviso = noLargo.some(ehAviso);
++      const temRotulo = noLargo.some(ehRotulo) && noLargo.some((f) => !ehRotulo(f));
++
++      const horario = texto(h);
++      if (temAviso || temRotulo) {
++        const t = noLargo.filter((f) => !ehRotulo(f) && !ehAviso(f)).map(texto).join('\n');
++        if (t) out.push({ autor: 'sistema', texto: t, horario });
++      } else {
++        out.push({ autor: autorPorGeometria(corpo[0].getBoundingClientRect(), rectPainel), texto: corpo.map(texto).join('\n'), horario });
++      }
++    }
++    return out.slice(0, max).reverse();
++  }
++
++  const api = { naoLidasDoLabel, contadorDoItem, autorPorGeometria, baloes, folhas };
++  if (typeof module !== 'undefined' && module.exports) module.exports = api;
++  else raiz.ORTEX_LEITURA = api;
++})(typeof window !== 'undefined' ? window : globalThis);
+diff --git a/extensao-ifood-chat/manifest.json b/extensao-ifood-chat/manifest.json
+index 4f0afc6..98f6046 100644
+--- a/extensao-ifood-chat/manifest.json
++++ b/extensao-ifood-chat/manifest.json
+@@ -1,8 +1,8 @@
+ {
+   "manifest_version": 3,
+   "name": "Ortex – iFood Chat",
+-  "version": "1.0.5",
+-  "description": "Envia no chat do Gestor de Pedidos iFood as mensagens enfileiradas pelo CRM.",
++  "version": "1.0.6",
++  "description": "Envia no chat do Gestor de Pedidos iFood as mensagens enfileiradas pelo CRM e lê as respostas dos clientes.",
+   "permissions": ["storage", "scripting", "tabs"],
+   "host_permissions": ["https://gestordepedidos.ifood.com.br/*"],
+   "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+@@ -10,7 +10,7 @@
+   "content_scripts": [
+     {
+       "matches": ["https://gestordepedidos.ifood.com.br/*"],
+-      "js": ["selectors.js", "espera.js", "content.js"],
++      "js": ["selectors.js", "espera.js", "leitura.js", "content.js"],
+       "run_at": "document_idle"
+     }
+   ],
+diff --git a/extensao-ifood-chat/tests/leitura.test.js b/extensao-ifood-chat/tests/leitura.test.js
+new file mode 100644
+index 0000000..ff2755d
+--- /dev/null
++++ b/extensao-ifood-chat/tests/leitura.test.js
+@@ -0,0 +1,119 @@
++// node --test extensao-ifood-chat/tests/
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const L = require('../leitura.js');
++
++// ── Árvore falsa: só o que leitura.js usa (children, parentElement, textContent, getBoundingClientRect) ──
++function no(tag, { texto = '', rect } = {}, ...filhos) {
++  const e = {
++    tag, children: filhos, parentElement: null, _texto: texto, _rect: rect,
++    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._texto; },
++    getBoundingClientRect() { return this._rect || { left: 0, right: 0, top: 0, bottom: 0 }; },
++  };
++  filhos.forEach((f) => { f.parentElement = e; });
++  return e;
++}
++const folha = (tag, texto, rect) => no(tag, { texto, rect });
++
++// ── Lista de conversas: item com 3 colunas (avatar | centro | direita), como no Gestor real (#6733) ──
++function itemLista({ numero = '#6733', nome = 'Orlando', preview = 'iFood (Mensagem automática)', hora = '14:20', contador } = {}) {
++  const direita = no('div', {}, folha('div', hora), ...(contador ? [folha('div', contador)] : []));
++  const centro = no('div', {}, folha('h2', numero), folha('h3', nome), no('div', {}, folha('span', preview)));
++  return no('div', {}, no('div', {}, folha('img', '')), centro, direita);
++}
++
++test('lista: item lido (só o horário) → 0', () => {
++  assert.equal(L.contadorDoItem(itemLista()), 0);
++});
++
++test('lista: item não lido (horário + "3") → 3', () => {
++  assert.equal(L.contadorDoItem(itemLista({ contador: '3' })), 3);
++});
++
++test('lista: contador "99+" → 99', () => {
++  assert.equal(L.contadorDoItem(itemLista({ contador: '99+' })), 99);
++});
++
++test('lista: número no preview/nome (coluna do centro) nunca conta como contador', () => {
++  assert.equal(L.contadorDoItem(itemLista({ preview: '3', nome: '12' })), 0);
++});
++
++test('lista: o "#6733" e o horário não são confundidos com contador', () => {
++  assert.equal(L.contadorDoItem(itemLista({ numero: '#6733', hora: '09:05' })), 0);
++});
++
++test('lista: item sem horário → 0 (sem lançar)', () => {
++  assert.equal(L.contadorDoItem(no('div', {}, folha('h2', '#1111'))), 0);
++});
++
++test('total de não lidas pelo aria-label do chatToggleButton', () => {
++  assert.equal(L.naoLidasDoLabel('Você tem 3 mensagens não lidas'), 3);
++  assert.equal(L.naoLidasDoLabel('Você tem 1 mensagem não lida'), 1);
++  assert.equal(L.naoLidasDoLabel('Conversas com clientes'), 0);
++  assert.equal(L.naoLidasDoLabel(null), 0);
++});
++
++// ── Painel da conversa: 400px de largura; cliente à esquerda, loja à direita ──
++const R_ESQ = { left: 10, right: 160 };
++const R_DIR = { left: 240, right: 390 };
++
++function balao(texto, hora, rect) {
++  return no('div', {}, folha('span', texto, rect), folha('span', hora));
++}
++function balaoSistema(corpo, hora) {
++  return no('div', {}, folha('span', 'iFood'), folha('span', 'Apenas você pode ver essa mensagem'),
++    no('div', {}, folha('span', corpo, R_ESQ), folha('span', hora)));
++}
++// o DOM vem da MAIS NOVA para a mais antiga
++const painelDe = (...maisNovaPrimeiro) => no('div', { rect: { left: 0, right: 400 } }, ...maisNovaPrimeiro);
++
++test('balões: autor pela geometria e ordem invertida (cronológica)', () => {
++  const p = painelDe(
++    balao('Já estamos preparando!', '12:03', R_DIR),
++    balao('Cadê meu pedido?', '12:02', R_ESQ),
++    balao('Oi', '12:00', R_ESQ),
++  );
++  assert.deepEqual(L.baloes(p), [
++    { autor: 'cliente', texto: 'Oi', horario: '12:00' },
++    { autor: 'cliente', texto: 'Cadê meu pedido?', horario: '12:02' },
++    { autor: 'loja', texto: 'Já estamos preparando!', horario: '12:03' },
++  ]);
++});
++
++test('balões: aviso do iFood (rótulo + "Apenas você pode ver") é sistema, mesmo à esquerda', () => {
++  const p = painelDe(balaoSistema('Sua loja demora um pouco pra responder', '12:01'));
++  assert.deepEqual(L.baloes(p), [{ autor: 'sistema', texto: 'Sua loja demora um pouco pra responder', horario: '12:01' }]);
++});
++
++test('balões: cliente que escreve só "iFood" continua cliente', () => {
++  const p = painelDe(balao('iFood', '12:00', R_ESQ));
++  assert.deepEqual(L.baloes(p), [{ autor: 'cliente', texto: 'iFood', horario: '12:00' }]);
++});
++
++test('balões: fica só com os 10 mais novos', () => {
++  const todos = [];
++  for (let i = 12; i >= 1; i--) todos.push(balao(`msg ${i}`, `10:${String(i).padStart(2, '0')}`, R_ESQ));
++  const r = L.baloes(painelDe(...todos), { max: 10 });
++  assert.equal(r.length, 10);
++  assert.equal(r[0].texto, 'msg 3');
++  assert.equal(r[9].texto, 'msg 12');
++});
++
++test('balões: mensagem de várias linhas vira um balão só', () => {
++  const grupo = no('div', {}, no('div', {}, folha('span', 'linha 1', R_ESQ), folha('span', 'linha 2', R_ESQ)), folha('span', '12:00'));
++  assert.deepEqual(L.baloes(painelDe(grupo)), [{ autor: 'cliente', texto: 'linha 1\nlinha 2', horario: '12:00' }]);
++});
++
++test('balões: texto sem horário (separador de dia) é ignorado', () => {
++  const p = painelDe(balao('oi', '12:00', R_ESQ), folha('div', 'Hoje'));
++  assert.equal(L.baloes(p).length, 1);
++});
++
++test('geometria: balão encostado nos dois lados (ambíguo) cai em cliente', () => {
++  assert.equal(L.autorPorGeometria({ left: 10, right: 392 }, { left: 0, right: 400 }), 'cliente');
++  assert.equal(L.autorPorGeometria({ left: 240, right: 390 }, { left: 0, right: 400 }), 'loja');
++});
++
++test('painel vazio → nenhum balão', () => {
++  assert.deepEqual(L.baloes(painelDe()), []);
++});

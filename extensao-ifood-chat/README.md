@@ -28,6 +28,23 @@ Spec completa: `ATENDIMENTO_IFOOD.md`, Fase 2.
 - Mexer na aba (clique, tecla, rolagem) pausa a extensão por alguns segundos; se acontecer no meio de
   um envio, ele é abortado (`interrompido_por_usuario`) e vira `falha` no CRM.
 
+## Leitura das mensagens do cliente (1.0.6, Fase 5A)
+
+Desligada por padrão. Só roda se o CRM mandar `leitura_ativa` (Atendimento → Configuração →
+"Ler mensagens do cliente", por empresa). Com tudo desligado a extensão não abre conversa nenhuma para ler.
+
+- Envio tem prioridade: só lê quando `fila/reservar/` devolveu 204, e no máximo **uma conversa por ciclo**.
+- Gatilho: o `aria-label` do botão de conversas diz "N mensagens não lidas" (N > 0). Abre o painel,
+  rola a lista até somar N nos contadores por conversa, abre a primeira com contador, confere o
+  cabeçalho (mesma trava do envio), lê os últimos 10 balões e manda para `mensagens-recebidas/`.
+- Interação humana no meio aborta e fecha o painel. Falha de leitura **não** vira falha de fila: vai
+  no heartbeat (`ultimo_diagnostico.leitura = {ok, erro, em}`) e a próxima tentativa espera 60 s.
+- **Efeito colateral:** abrir a conversa a marca como lida no Gestor. A equipe acompanha pela aba Conversas do CRM.
+- Erros de leitura: `sem_conversa_nao_lida`, `conversa_errada`, `conversa_nao_identificada`,
+  `painel_nao_abriu`, `conversa_nao_encontrada`, `envio_falhou`, `interrompido_por_usuario`, `excecao`.
+- **Validação no Gestor real:** com uma conversa aberta, "Diagnóstico" do popup mostra em `leitura`
+  os balões que seriam enviados (autor/texto/horário) e os contadores da lista.
+
 ## Badge do ícone
 
 - **Verde**: conectada, aba designada visível, seletores ok.
@@ -53,5 +70,6 @@ Os seletores embutidos (`selectors.js`) podem ser sobrescritos **sem reinstalar*
 | `content.js` | Relógio, fluxos de abrir conversa, trava de conversa errada, envio |
 | `background.js` | Service worker: toda a rede, aba designada, badge |
 | `selectors.js` | Seletores embutidos (fallback) |
+| `leitura.js` | Funções puras da leitura (contador de não lida, balões, autor); testes em `tests/leitura.test.js` (`node --test extensao-ifood-chat/tests/`) |
 | `espera.js` | `waitUntil` imune a timers esticados (aba oculta/coberta); testes em `tests/` (`node --test extensao-ifood-chat/tests/espera.test.js`) |
 | `popup.*` | Configuração, status, escolha da aba, diagnóstico |

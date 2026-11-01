@@ -877,3 +877,202 @@ class ReinicioChromiumTests(FilaParadaTests):
         self.assertEqual(n.call_count, 1)
         self.cfg.refresh_from_db()
         self.assertIsNone(self.cfg.ultimo_reinicio_chromium_em)
+
+
+URL_RECEBIDAS = '/api/v1/atendimento/extensao/mensagens-recebidas/'
+
+
+class LeituraChatTests(TestCase):
+    """Fase 5A: leitura das mensagens do cliente (sem IA)."""
+
+    def setUp(self):
+        self.emp = Empresa.get_padrao()
+        self.cfg = ConfiguracaoAtendimento.get(self.emp)
+        self.tok, self.raw = TokenExtensao.criar('Caixa', [self.emp])
+        self.api = _client_extensao(self.raw)
+        self.pedido = _pedido(display_id='6733')
+
+    def _enviar(self, mensagens, display_id='6733', api=None):
+        return (api or self.api).post(URL_RECEBIDAS, {'display_id': display_id, 'mensagens': mensagens}, format='json')
+
+    def _ligar_leitura(self):
+        self.cfg.leitura_chat_ativa = True
+        self.cfg.save()
+
+    def test_nasce_desligada_e_config_da_extensao_reflete(self):
+        self.assertFalse(self.cfg.leitura_chat_ativa)
+        self.assertFalse(self.api.get('/api/v1/atendimento/extensao/config/').data['leitura_ativa'])
+        self._ligar_leitura()
+        self.assertTrue(self.api.get('/api/v1/atendimento/extensao/config/').data['leitura_ativa'])
+
+    def test_leitura_ligada_so_vale_para_empresa_do_token(self):
+        outra = _empresa()
+        c = ConfiguracaoAtendimento.get(outra)
+        c.leitura_chat_ativa = True
+        c.save()
+        self.assertFalse(self.api.get('/api/v1/atendimento/extensao/config/').data['leitura_ativa'])
+
+    def test_desligada_nao_grava_nada(self):
+        r = self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:00'}])
+        self.assertEqual(r.status_code, 204)
+        self.assertEqual(MensagemChat.objects.count(), 0)
+
+    def test_payload_invalido_da_400(self):
+        self._ligar_leitura()
+        self.assertEqual(self._enviar([]).status_code, 400)
+        self.assertEqual(self._enviar([{'autor': 'robo', 'texto': 'x'}]).status_code, 400)
+        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x'}], display_id='').status_code, 400)
+
+    def test_grava_cliente_e_sistema_e_marca_aguardando(self):
+        self._ligar_leitura()
+        self._enviar([
+            {'autor': 'sistema', 'texto': 'Sua loja demora', 'horario': '12:00'},
+            {'autor': 'cliente', 'texto': 'cadê meu pedido?', 'horario': '12:01'},
+        ])
+        cli = MensagemChat.objects.get(origem='cliente')
+        self.assertEqual((cli.direcao, cli.status), ('entrada', 'recebida'))
+        self.assertEqual(MensagemChat.objects.get(origem='sistema').direcao, 'entrada')
+        conv = self.pedido.conversa_chat
+        self.assertTrue(conv.aguardando_humano)
+        self.assertEqual(conv.modo, 'bot')
+        self.assertIsNotNone(conv.ultima_entrada_em)
+
+    def test_so_sistema_nao_aguarda_humano(self):
+        self._ligar_leitura()
+        self._enviar([{'autor': 'sistema', 'texto': 'aviso', 'horario': '12:00'}])
+        self.assertFalse(self.pedido.conversa_chat.aguardando_humano)
+
+    def test_mesma_leitura_duas_vezes_nao_duplica(self):
+        self._ligar_leitura()
+        msgs = [{'autor': 'cliente', 'texto': 'oi', 'horario': '12:01'}]
+        self._enviar(msgs)
+        self._enviar(msgs)
+        self.assertEqual(MensagemChat.objects.filter(origem='cliente').count(), 1)
+
+    def test_mesmo_texto_em_outro_minuto_e_outra_mensagem(self):
+        self._ligar_leitura()
+        self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:01'}])
+        self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:05'}])
+        self.assertEqual(MensagemChat.objects.filter(origem='cliente').count(), 2)
+
+    def test_eco_de_mensagem_enviada_pelo_crm_e_ignorado(self):
+        self._ligar_leitura()
+        MensagemChat.objects.create(
+            empresa=self.emp, pedido=self.pedido, gatilho='manual', origem='manual', status='enviada',
+            texto='Seu pedido  está\nem preparo',
+        )
+        self._enviar([{'autor': 'loja', 'texto': 'Seu pedido está em preparo', 'horario': '12:00'}])
+        self.assertFalse(MensagemChat.objects.filter(origem='loja_gestor').exists())
+        self.assertEqual(self.pedido.conversa_chat.modo, 'bot')
+
+    def test_loja_digitando_no_gestor_poe_em_modo_humano(self):
+        self._ligar_leitura()
+        self._enviar([
+            {'autor': 'cliente', 'texto': 'oi', 'horario': '12:00'},
+            {'autor': 'loja', 'texto': 'já vou ver', 'horario': '12:02'},
+        ])
+        m = MensagemChat.objects.get(origem='loja_gestor')
+        self.assertEqual((m.direcao, m.status), ('saida', 'enviada'))
+        conv = self.pedido.conversa_chat
+        self.assertEqual(conv.modo, 'humano')
+        self.assertFalse(conv.aguardando_humano)  # a loja falou por último
+
+    def test_cliente_depois_da_loja_volta_a_aguardar(self):
+        self._ligar_leitura()
+        self._enviar([{'autor': 'loja', 'texto': 'oi', 'horario': '12:00'}])
+        self._enviar([{'autor': 'cliente', 'texto': 'valeu', 'horario': '12:03'}])
+        conv = self.pedido.conversa_chat
+        self.assertEqual(conv.modo, 'humano')
+        self.assertTrue(conv.aguardando_humano)
+
+    def test_loja_gestor_nao_conta_como_saida_nossa_nem_vira_fila(self):
+        self._ligar_leitura()
+        self._enviar([{'autor': 'loja', 'texto': 'oi', 'horario': '12:00'}])
+        r = self.api.post('/api/v1/atendimento/extensao/fila/reservar/')
+        self.assertEqual(r.status_code, 204)  # origem loja_gestor entra já `enviada`
+
+    def test_pedido_desconhecido_ou_velho_ou_de_outra_empresa_da_204_sem_gravar(self):
+        self._ligar_leitura()
+        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x', 'horario': '1:00'}], display_id='9999').status_code, 204)
+        PedidoIFood.objects.filter(pk=self.pedido.pk).update(ifood_criado_em=timezone.now() - timedelta(hours=30))
+        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x', 'horario': '1:00'}]).status_code, 204)
+        self.assertEqual(MensagemChat.objects.count(), 0)
+
+    def test_resolve_o_pedido_mais_recente_com_o_mesmo_numero(self):
+        self._ligar_leitura()
+        novo = _pedido(order_id='o-novo', display_id='6733', ifood_criado_em=timezone.now() + timedelta(minutes=1))
+        self._enviar([{'autor': 'cliente', 'texto': 'oi', 'horario': '12:00'}])
+        self.assertEqual(MensagemChat.objects.get(origem='cliente').pedido_id, novo.pk)
+
+    def test_token_nao_grava_em_empresa_fora_do_vinculo(self):
+        outra = _empresa()
+        c = ConfiguracaoAtendimento.get(outra)
+        c.leitura_chat_ativa = True
+        c.save()
+        _pedido(empresa=outra, order_id='o-x', display_id='5555')
+        self.assertEqual(self._enviar([{'autor': 'cliente', 'texto': 'x', 'horario': '1:00'}], display_id='5555').status_code, 204)
+        self.assertEqual(MensagemChat.objects.count(), 0)
+
+    def test_heartbeat_guarda_resultado_da_leitura(self):
+        self.api.post('/api/v1/atendimento/extensao/heartbeat/', {
+            'versao': '1.0.6', 'aba_ok': True,
+            'leitura': {'ok': False, 'erro': 'conversa_errada', 'em': '2026-11-01T12:00:00Z'},
+        }, format='json')
+        self.tok.refresh_from_db()
+        self.assertEqual(self.tok.ultimo_diagnostico['leitura']['erro'], 'conversa_errada')
+        self.assertFalse(self.tok.ultimo_diagnostico['leitura']['ok'])
+
+
+class ConversasAPITests(TestCase):
+    def setUp(self):
+        self.emp = Empresa.get_padrao()
+        self.user = _usuario()
+        self.api = _client_usuario(self.user)
+        self.p1 = _pedido(order_id='a', display_id='1111')
+        self.p2 = _pedido(order_id='b', display_id='2222')
+        from atendimento.models import ConversaChat
+        self.c1 = ConversaChat.objects.create(pedido=self.p1, empresa=self.emp, modo='humano')
+        self.c2 = ConversaChat.objects.create(pedido=self.p2, empresa=self.emp, aguardando_humano=True)
+        MensagemChat.objects.create(empresa=self.emp, pedido=self.p2, direcao='entrada', origem='cliente',
+                                    status='recebida', texto='cadê?')
+
+    def test_lista_com_aguardando_humano_primeiro(self):
+        r = self.api.get('/api/v1/atendimento/conversas/')
+        self.assertEqual(r.status_code, 200)
+        itens = r.data['results']
+        self.assertEqual([i['display_id'] for i in itens], ['2222', '1111'])
+        self.assertEqual(itens[0]['ultima_texto'], 'cadê?')
+        self.assertEqual(itens[0]['ultima_origem'], 'cliente')
+
+    def test_filtro_aguardando(self):
+        r = self.api.get('/api/v1/atendimento/conversas/?aguardando_humano=1')
+        self.assertEqual([i['display_id'] for i in r.data['results']], ['2222'])
+
+    def test_exige_login(self):
+        self.assertEqual(APIClient().get('/api/v1/atendimento/conversas/').status_code, 401)
+
+    def test_nao_ve_conversa_de_outra_empresa(self):
+        outra = _empresa()
+        from atendimento.models import ConversaChat
+        ConversaChat.objects.create(pedido=_pedido(empresa=outra, order_id='z', display_id='3333'), empresa=outra)
+        r = self.api.get('/api/v1/atendimento/conversas/')
+        self.assertEqual(len(r.data['results']), 2)
+
+    def test_devolver_para_o_bot_audita(self):
+        r = self.api.post(f'/api/v1/atendimento/conversas/{self.c2.pk}/devolver/')
+        self.assertEqual(r.status_code, 200)
+        self.c2.refresh_from_db()
+        self.assertEqual((self.c2.modo, self.c2.aguardando_humano), ('bot', False))
+        self.assertTrue(LogAuditoria.objects.filter(acao='conversa_devolvida_bot').exists())
+
+    def test_sem_delete_nem_patch(self):
+        # não há rota de detalhe: só lista + devolver/
+        self.assertIn(self.api.delete(f'/api/v1/atendimento/conversas/{self.c1.pk}/').status_code, (404, 405))
+        self.assertIn(self.api.patch(f'/api/v1/atendimento/conversas/{self.c1.pk}/', {'modo': 'bot'}).status_code, (404, 405))
+        self.c1.refresh_from_db()
+        self.assertEqual(self.c1.modo, 'humano')
+
+    def test_mensagem_manual_pelo_crm_limpa_aguardando(self):
+        self.api.post('/api/v1/atendimento/mensagens/manual/', {'pedido': self.p2.pk, 'texto': 'oi!'})
+        self.c2.refresh_from_db()
+        self.assertFalse(self.c2.aguardando_humano)

@@ -152,6 +152,7 @@ async function tratarMensagem(msg, sender) {
       return api('config/', { get: true });
     }
     case 'RESERVAR': return api('fila/reservar/');
+    case 'MENSAGENS_RECEBIDAS': return api('mensagens-recebidas/', { dados: { display_id: String(msg.display_id || ''), mensagens: msg.mensagens || [] } });
     case 'RESULTADO': return api(`fila/${Number(msg.id)}/resultado/`, { dados: { ok: !!msg.ok, passos: msg.passos || [], erro: msg.erro || '' } });
 
     // popup

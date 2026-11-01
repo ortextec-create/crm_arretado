@@ -19,7 +19,7 @@
 | 2 | ✅ Aceita (20/out, declarado pelo usuário; extensão 1.0.2) | `extensao-ifood-chat/` criada (manifest MV3, background, content, popup, README). `reservar/` passou a devolver `ifood_order_id`. Critérios de aceite dados como cumpridos no Gestor real |
 | 3 | ✅ Implementada (commit `5771faa`) | `verificar_atrasos_ifood` e cron `* * * * *` no crontab real |
 | 4 | ✅ Implementada (commit `f5086a2`) | `Atendimento.jsx`, rota, Sidebar, `MODULOS_OCULTAVEIS`, badge de atraso e chat em `IFood.jsx`, `StatusExtensao` |
-| 5 | 🔄 Em andamento | **5A** (leitura, sem IA): passo 1 = extensão 1.0.5 só com diagnóstico ampliado (`itensConversas` no popup, lista cada item "#NNNN" com subárvore) para achar o marcador de não lida por conversa; passo 2 (leitura, endpoint, `ConversaChat`, aba Conversas) aguarda o resultado. **5B** (IA) depois |
+| 5 | 🔄 Em andamento | **5A** (leitura, sem IA): passo 1 (extensão 1.0.5, diagnóstico) feito em 01/nov; **passo 2 implementado em 01/nov (extensão 1.0.6, `mensagens-recebidas/`, `ConversaChat`, aba Conversas, `leitura_chat_ativa`)**, ainda **não deployado nem validado no Gestor real** (ver [5A](#5a--leitura-sem-ia-implementada-em-01nov2026)). **5B** (IA) depois |
 | 6 | 🔲 Pendente | |
 
 ### Operação autônoma: `gestor-bot` + alerta de extensão offline (28/out/2026)
@@ -216,6 +216,7 @@ não existir; mesmo contrato de `ConfiguracaoFinanceira.get(empresa)`).
 | `janela_maxima_horas` | PositiveIntegerField | `6` | Pedido com `ifood_criado_em` mais antigo que isso não gera mensagem automática (protege contra reprocessamento de eventos antigos após queda) |
 | `expiracao_minutos` | PositiveIntegerField | `20` | Mensagem automática não enviada nesse prazo vira `expirada` |
 | `atraso_tolerancia_min` | PositiveIntegerField | `10` | Minutos além da previsão antes de disparar atraso (Fase 3) |
+| `leitura_chat_ativa` | BooleanField | `False` | Fase 5A. Chave da leitura das mensagens do cliente; nunca ligada por migration/seed (ler uma conversa a marca como lida no Gestor) |
 | `modo_ia` | CharField choices `desligado`/`sugestao`/`automatico` | `desligado` | Fase 5 |
 | `ia_modelo` | CharField | `'claude-haiku-4-5'` | Fase 5 |
 | `ia_timeout_segundos` | PositiveIntegerField | `30` | Fase 5 |
@@ -791,6 +792,45 @@ na lista, a coletar com um diagnóstico rápido no início desta fase.
   `aguardando_humano` (bool), `ultima_entrada_em`. Modo humano dura até o atendente devolver
   pela tela ou até o pedido concluir.
 
+### 5A — Leitura sem IA (implementada em 01/nov/2026)
+
+Passo 2 da Fase 5A: leitura + gravação + aba Conversas, **sem nenhuma chamada de IA**. Falta deploy
+e validação no Gestor real (a extração dos balões foi escrita a partir das observações da Fase 0
+e de fixtures; o "Diagnóstico" do popup mostra em `leitura.baloesConversaAberta` o que seria enviado).
+
+- **`ConfiguracaoAtendimento.leitura_chat_ativa`** (default `False`, por empresa). `extensao/config/`
+  devolve `leitura_ativa = true` se alguma empresa do token tiver a chave ligada; com tudo desligado a
+  extensão não abre conversa nenhuma para ler. O backend também ignora (204) mensagens de empresa com a
+  chave desligada. Toggle na aba Configuração, com o aviso de que ler apaga o "não lida" do Gestor.
+- **Extensão 1.0.6** (`leitura.js` puro + fluxo em `content.js`):
+  - envio tem prioridade: só lê quando `reservar/` devolveu 204 (erro de rede não conta), e no máximo
+    **uma conversa por ciclo**;
+  - gatilho: N do `aria-label` do `chatToggleButton` > 0. Abre o painel, rola a lista virtual até somar N
+    nos contadores (ou o fim), abre o primeiro item com contador, confere o cabeçalho (mesma trava do
+    envio), lê os 10 balões mais novos (autor pela geometria; sistema pelo rótulo `iFood` /
+    "Apenas você pode ver essa mensagem"; DOM invertido), fecha e envia a `mensagens-recebidas/`;
+  - interação humana no meio aborta e fecha o painel; falha de leitura **não** vira falha de fila: vai no
+    heartbeat (`ultimo_diagnostico.leitura = {ok, erro, em}`), com espera de 60 s antes de tentar de novo;
+  - testes: `node --test extensao-ifood-chat/tests/` (contador, autor, ordem, sistema, em árvore falsa).
+- **`POST /extensao/mensagens-recebidas/`** `{display_id, mensagens: [{autor, texto, horario}]}` → só grava,
+  204. Pedido = o mais recente com esse `display_id` nas empresas do token com `ifood_criado_em` nas últimas
+  24 h; fora disso, 204 sem gravar. Dedup por `hash_entrada = sha256(pedido_id|autor|texto|horario)`
+  (`atendimento/conversa.py`). `cliente` → entrada/`cliente` e `aguardando_humano=True`; `sistema` →
+  entrada/`sistema`, não mexe no estado; `loja` cujo texto (espaços normalizados) bate com uma saída nossa
+  `enviada`/`enviando`/`incerta` é eco e é ignorado, senão alguém da equipe digitou no Gestor: saída/
+  `loja_gestor`/`enviada`, conversa em `modo='humano'` e `aguardando_humano=False`. Mensagem manual pelo CRM
+  também limpa `aguardando_humano`.
+- **`atendimento.ConversaChat`** (pedido OneToOne, `empresa`, `modo` bot/humano, `aguardando_humano`,
+  `ultima_entrada_em`). Sem DELETE. `GET /conversas/` (aguardando primeiro; `?aguardando_humano=1`, `?modo=`) e
+  `POST /conversas/{id}/devolver/` (modo bot, audita `conversa_devolvida_bot`). O fim do modo humano "ao
+  concluir o pedido" fica para a 5B (só importa quando a IA existir).
+- **Aba Conversas** em `Atendimento.jsx`: lista com "Aguardando humano" primeiro, histórico do pedido
+  (cliente / equipe / aviso do iFood) e botão "Devolver para o bot".
+- Limitações aceitas: o horário só tem minuto (duas mensagens idênticas no mesmo minuto viram uma); se o
+  texto que o iFood exibe diferir do que enviamos (ex.: emoji normalizado), o eco é tomado por equipe
+  digitando e a conversa vai para modo humano (falha segura); a conversa já está marcada como lida no
+  Gestor quando o POST falha (a extensão tenta 2×).
+
 ### IA: `atendimento/ia_client.py`
 
 HTTP puro via `requests` à API de Messages da Anthropic, **mesmo padrão de
@@ -880,7 +920,20 @@ vem de `ConfiguracaoAtendimento`.
 | `conversationOrderNumber` (lista) | `h2` com texto `#NNNN`; item clicável = ancestral com `position: absolute` (lista virtual) | ✅ 20/out |
 | `orderCard` | `[data-testid="card"]` | ✅ existe; ⏳ **formato do número no card não confirmado** (o card não mostra `#NNNN` como texto-folha) |
 | Não lidas (total) | `aria-label` do `chatToggleButton` casando `/(\d+) mensage(m|ns) não lida/` | ✅ 20/out (Fase 5) |
-| Não lida por conversa | — | ⏳ coletar quando a Fase 5 começar |
+| Não lida por conversa | Estrutura + texto (ver abaixo), **nunca classe** | ✅ 01/nov (diagnóstico 1.0.5, Gestor real, #6733, antes/depois de abrir) |
+
+**Marcador de não lida por conversa (diagnóstico 1.0.5, 01/nov/2026, Gestor real, #6733):**
+- O item da lista (ancestral `position:absolute` do `h2` "#NNNN") tem 3 colunas: avatar (`img`), centro
+  (`h2` número + `h3` nome + linha de preview) e direita (horário "HH:MM").
+- **NÃO LIDA** = a coluna da direita tem, além do horário, um `div` cujo texto casa `/^\d+\+?$/`
+  (ex.: "3"). O número é a contagem de não lidas da conversa. Lida = só o horário. Detectar por
+  estrutura+texto: a coluna é o pai do nó-folha que casa `/^\d{1,2}:\d{2}$/`; **nunca por classe**
+  (`sc-xyYTU`, `bHOmIZ` etc. mudam a cada deploy).
+- Avisos automáticos do iFood também contam como não lidas (preview "iFood (Mensagem automática)",
+  contador 3 na #6733).
+- A lista é ordenada pelo horário da última mensagem, não por não lida: a não lida pode estar abaixo da dobra.
+- Preview com ícone `ifdl-icon-double-check` = última mensagem é da loja (informativo).
+- Com não lidas aparecem os testIds `action-button-badge` e `pending-tag` (**não usar como gatilho**; só anotados).
 
 **Leitura de mensagens (Fase 5), observado no #3814:**
 - Cada mensagem é um `span` de texto com um `span` de horário (`HH:MM`) no mesmo grupo.
@@ -1001,6 +1054,12 @@ vem de `ConfiguracaoAtendimento`.
   mensagem") como mensagem do cliente nem como equipe digitando.
 - Não confiar na ordem do DOM para a cronologia das mensagens; ela vem invertida.
 - Não clicar em nada na página no diagnóstico do heartbeat; ele só testa seletores.
+- Não ligar `leitura_chat_ativa` em migration/seed, e não abrir conversa para ler com a chave desligada.
+- Não ler conversa antes de esvaziar a fila de envio (`reservar/` 204), nem mais de uma por ciclo.
+- Não detectar "não lida" por classe CSS nem por `action-button-badge`/`pending-tag`: só estrutura + texto
+  (contador na coluna do horário).
+- Não reportar falha de leitura como falha de `MensagemChat`: vai no heartbeat (`leitura`).
+- Não chamar IA dentro de `mensagens-recebidas/`; ele só grava.
 - Não permitir que a IA cancele, altere pedido ou prometa compensação; regras fixas no prompt.
 - Não usar o SDK `anthropic`; `requests` puro, como em `estoque/claude_client.py`.
 - Não importar `estoque.claude_client` nem `estoque.ConfiguracaoIA` no atendimento.
