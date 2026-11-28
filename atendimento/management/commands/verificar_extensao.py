@@ -12,19 +12,20 @@ pedidos é normal) ou ≥ MIN_FALHAS falhas de envio sem nenhum envio na janela.
 proposital). Empresa cuja extensão já está offline não recebe este aviso (já explicado pelo outro). Ver
 ATENDIMENTO_IFOOD.md.
 
-Autocorreção: se a fila está parada e a extensão (online) reporta `aba_ok=False` (página do Gestor travada ou
+Autocorreção (offline): extensão sem heartbeat + trabalho pendente → reinicia o Chromium junto do alerta
+(mesmo cooldown abaixo). Autocorreção (fila): se a fila está parada e a extensão (online) reporta `aba_ok=False` (página do Gestor travada ou
 em loop), reinicia só o Chromium do container (`supervisorctl restart chromium`), no máximo uma vez por
 REPETIR_MIN por empresa (`ultimo_reinicio_chromium_em`) — se continuar parada depois disso, só alerta (provável
 iFood deslogado, que reiniciar não resolve).
 """
 import logging
-import subprocess
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
 from django.db.models import Q
 from django.utils import timezone
 
+from atendimento import gestor_bot
 from atendimento.models import ConfiguracaoAtendimento, MensagemChat, TelefoneAlertaAtendimento, TokenExtensao
 from empresas.models import Empresa
 from ifood.models import PedidoIFood
@@ -37,7 +38,6 @@ REPETIR_MIN = 120
 JANELA_PEDIDO_HORAS = 6
 LIMITE_FILA_MIN = 10        # pendente mais antiga além disso = fila parada
 JANELA_FILA_HORAS = 3       # ignora pendente velha de queda antiga (ninguém varre pendente com extensão offline)
-CONTAINER_BOT = 'gestor-bot'
 MIN_FALHAS = 3
 JANELA_FALHAS_MIN = 30
 ERROS_IGNORADOS = ('modo_seguro',)
@@ -71,11 +71,14 @@ class Command(BaseCommand):
                 continue
 
             minutos = int((agora - token.ultimo_heartbeat).total_seconds() // 60)
+            reiniciou = self._reiniciar_offline(empresas, agora)
             msg = (
                 f'🚨 Extensão do chat iFood OFFLINE ("{token.nome}") — sem sinal há {minutos} min '
                 f'(último: {timezone.localtime(token.ultimo_heartbeat).strftime("%d/%m %H:%M")}). '
                 'Mensagens automáticas aos clientes não estão saindo. '
-                'Verifique o gestor-bot (Chromium/login no Gestor de Pedidos).'
+                + ('O Chromium do gestor-bot foi reiniciado automaticamente; se não voltar, verifique o login '
+                   'no Gestor de Pedidos.' if reiniciou else
+                   'Verifique o gestor-bot (Chromium/login no Gestor de Pedidos).')
             )
             self.stderr.write(self.style.ERROR(msg))
             logger.error('Extensão do chat iFood offline: token=%s, %s min sem heartbeat', token.nome, minutos)
@@ -114,6 +117,22 @@ class Command(BaseCommand):
             cfg.alertado_fila_parada_em = agora
             cfg.save(update_fields=['alertado_fila_parada_em'])
 
+    @staticmethod
+    def _reiniciar_offline(empresas, agora):
+        """Extensão sem heartbeat com trabalho pendente: reinicia o Chromium (aba morta por OOM não é vista pelo
+        supervisord). Mesmo cooldown do reinício por fila parada, por empresa. True se reiniciou."""
+        cfgs = [ConfiguracaoAtendimento.get(e) for e in empresas]
+        if any(c.ultimo_reinicio_chromium_em and c.ultimo_reinicio_chromium_em > agora - timedelta(minutes=REPETIR_MIN)
+               for c in cfgs):
+            return False
+        if not gestor_bot.reiniciar_chromium():
+            return False
+        logger.warning('Chromium do %s reiniciado automaticamente (extensão offline)', gestor_bot.CONTAINER_BOT)
+        for c in cfgs:
+            c.ultimo_reinicio_chromium_em = agora
+            c.save(update_fields=['ultimo_reinicio_chromium_em'])
+        return True
+
     def _tentar_reiniciar_chromium(self, empresa, cfg, agora, problema):
         """Reinicia o Chromium do gestor-bot quando a aba da extensão está quebrada. True se reiniciou."""
         if cfg.ultimo_reinicio_chromium_em and cfg.ultimo_reinicio_chromium_em > agora - timedelta(minutes=REPETIR_MIN):
@@ -125,16 +144,9 @@ class Command(BaseCommand):
         )
         if not aba_quebrada:
             return False
-        try:
-            r = subprocess.run(['docker', 'exec', CONTAINER_BOT, 'supervisorctl', 'restart', 'chromium'],
-                               capture_output=True, text=True, timeout=90)
-        except Exception:
-            logger.exception('Falha ao reiniciar o Chromium do %s', CONTAINER_BOT)
+        if not gestor_bot.reiniciar_chromium():
             return False
-        if r.returncode != 0:
-            logger.error('Reinício do Chromium falhou: %s', (r.stderr or r.stdout).strip()[:200])
-            return False
-        logger.warning('Chromium do %s reiniciado automaticamente (empresa=%s, %s)', CONTAINER_BOT, empresa.nome, problema)
+        logger.warning('Chromium do %s reiniciado automaticamente (empresa=%s, %s)', gestor_bot.CONTAINER_BOT, empresa.nome, problema)
         cfg.ultimo_reinicio_chromium_em = agora
         cfg.save(update_fields=['ultimo_reinicio_chromium_em'])
         return True

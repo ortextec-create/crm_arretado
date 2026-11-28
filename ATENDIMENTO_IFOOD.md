@@ -59,6 +59,13 @@ ninguém ser avisado.
   por 2 h por empresa (`ConfiguracaoAtendimento.ultimo_reinicio_chromium_em`, migration `0006`); depois
   disso só alerta (provável iFood deslogado — reiniciar não resolve). Mensagem em `enviando` no reinício
   vira `incerta` (regra normal). Exige o cron rodar como root (acesso ao Docker).
+  **Autocorreção também no offline (28/nov/2026):** extensão sem heartbeat > 10 min **com trabalho pendente** agora
+  também reinicia o Chromium (mesmo cooldown de 2 h por empresa) — caso do OOM da aba, que o supervisord não vê
+  (o Chromium principal continua vivo). Helpers de Docker em `atendimento/gestor_bot.py`.
+  **Reciclagem preventiva:** cron `*/15 * * * *` `reciclar_chromium` — reinicia o Chromium se a memória do container
+  passou de 2400 MiB, sem envio `enviando` e com Chromium no ar há ≥ 60 min (`--dry-run` disponível). O limite do
+  container subiu de 1,8 para 3 GB (28/nov): o renderer do Gestor já usa ~1,1 GB (picos ~1,3 GB) logo após subir, e
+  houve OOM-kill da aba em 27/11 12:41 e 28/11 15:27 (extensão offline ~20 min, mensagens expiradas).
   Pendente velha de queda antiga é ignorada porque a varredura de expiração só roda quando a extensão
   chama `reservar/`. Migration `atendimento/0005`.
 - **Telefones:** `atendimento.TelefoneAlertaAtendimento` (admin), API

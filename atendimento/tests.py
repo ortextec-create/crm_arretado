@@ -718,9 +718,29 @@ class VerificarExtensaoTests(TestCase):
         self.token.save(update_fields=['ultimo_heartbeat'])
 
     def _rodar(self):
-        with patch('atendimento.management.commands.verificar_extensao.notificar') as n:
+        with patch('atendimento.management.commands.verificar_extensao.notificar') as n, \
+                patch('atendimento.gestor_bot.reiniciar_chromium', return_value=True) as r:
             call_command('verificar_extensao', stdout=StringIO(), stderr=StringIO())
+        self.reinicios = r.call_count
         return n
+
+    def test_offline_com_trabalho_reinicia_chromium_uma_vez(self):
+        _pedido(self.empresa, status='CONFIRMED')
+        self._heartbeat(30)
+        n = self._rodar()
+        self.assertEqual(self.reinicios, 1)
+        self.assertIn('reiniciado automaticamente', n.call_args.kwargs['mensagem'])
+        self.assertIsNotNone(ConfiguracaoAtendimento.get(self.empresa).ultimo_reinicio_chromium_em)
+        self.token.refresh_from_db()
+        self.token.alertado_offline_em = None
+        self.token.save(update_fields=['alertado_offline_em'])
+        self._rodar()
+        self.assertEqual(self.reinicios, 0)  # cooldown
+
+    def test_offline_sem_trabalho_nao_reinicia(self):
+        self._heartbeat(60)
+        self._rodar()
+        self.assertEqual(self.reinicios, 0)
 
     def test_online_nao_alerta(self):
         _pedido(self.empresa, status='CONFIRMED')
@@ -841,7 +861,7 @@ class ReinicioChromiumTests(FilaParadaTests):
     CMD = 'atendimento.management.commands.verificar_extensao'
 
     def _rodar_reiniciando(self, rc=0):
-        with patch(self.CMD + '.subprocess.run') as run:
+        with patch('atendimento.gestor_bot.subprocess.run') as run:
             run.return_value.returncode = rc
             run.return_value.stdout = run.return_value.stderr = ''
             n = self._rodar()
@@ -877,6 +897,58 @@ class ReinicioChromiumTests(FilaParadaTests):
         self.assertEqual(n.call_count, 1)
         self.cfg.refresh_from_db()
         self.assertIsNone(self.cfg.ultimo_reinicio_chromium_em)
+
+
+class ReciclarChromiumTests(TestCase):
+    G = 'atendimento.gestor_bot.'
+
+    def _rodar(self, mem, up=300):
+        with patch(self.G + 'memoria_container_mib', return_value=mem), \
+                patch(self.G + 'uptime_chromium_min', return_value=up), \
+                patch(self.G + 'reiniciar_chromium', return_value=True) as r:
+            call_command('reciclar_chromium', stdout=StringIO(), stderr=StringIO())
+        return r.call_count
+
+    def test_memoria_baixa_nao_reinicia(self):
+        self.assertEqual(self._rodar(1300), 0)
+
+    def test_memoria_alta_reinicia(self):
+        self.assertEqual(self._rodar(2600), 1)
+
+    def test_memoria_ilegivel_nao_reinicia(self):
+        self.assertEqual(self._rodar(None), 0)
+
+    def test_chromium_recem_subido_nao_reinicia(self):
+        self.assertEqual(self._rodar(2600, up=10), 0)
+
+    def test_envio_em_andamento_adia(self):
+        empresa = Empresa.get_padrao()
+        MensagemChat.objects.create(empresa=empresa, pedido=_pedido(empresa), direcao='saida', status='enviando', texto='x')
+        self.assertEqual(self._rodar(2600), 0)
+
+
+class GestorBotParseTests(TestCase):
+    def _stdout(self, texto):
+        return patch('atendimento.gestor_bot.subprocess.run',
+                     return_value=type('R', (), {'returncode': 0, 'stdout': texto, 'stderr': ''})())
+
+    def test_memoria(self):
+        from atendimento import gestor_bot
+        with self._stdout('1.2GiB / 1.758GiB\n'.replace('1.2GiB', '1.2 GiB')):
+            self.assertAlmostEqual(gestor_bot.memoria_container_mib(), 1228.8, places=1)
+        with self._stdout('315.7MiB / 1.758GiB'):
+            self.assertAlmostEqual(gestor_bot.memoria_container_mib(), 315.7)
+        with self._stdout('lixo'):
+            self.assertIsNone(gestor_bot.memoria_container_mib())
+
+    def test_uptime(self):
+        from atendimento import gestor_bot
+        with self._stdout('chromium   RUNNING   pid 11, uptime 11:16:04'):
+            self.assertEqual(gestor_bot.uptime_chromium_min(), 676)
+        with self._stdout('chromium   RUNNING   pid 11, uptime 1 day, 2:00:00'):
+            self.assertEqual(gestor_bot.uptime_chromium_min(), 1560)
+        with self._stdout('chromium   STOPPED'):
+            self.assertIsNone(gestor_bot.uptime_chromium_min())
 
 
 URL_RECEBIDAS = '/api/v1/atendimento/extensao/mensagens-recebidas/'

@@ -13,7 +13,7 @@ cp .env.example .env && nano .env      # defina VNC_PASSWORD (o .env é ignorado
 docker compose up -d --build
 ```
 
-Limite de memória: 1,8 GB (era 1,2 GB; Chromium sofreu OOM-kill em 30/out/2026 e a página mostrou "Something went wrong while displaying this webpage") (`mem_limit` no compose). O supervisor reinicia o Chromium se cair;
+Limite de memória: 3 GB (era 1,8 GB em 28/nov/2026 — OOM-kill da aba do Gestor às 15:27 e em 27/11: o renderer do Gestor já usa ~1,1 GB logo após subir, com picos de 1,3 GB; antes 1,2 GB; Chromium sofreu OOM-kill em 30/out/2026 e a página mostrou "Something went wrong while displaying this webpage") (`mem_limit` no compose). O supervisor reinicia o Chromium se cair;
 `restart: unless-stopped` reinicia o container.
 
 ## Autorrecuperação e alerta
