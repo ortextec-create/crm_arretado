@@ -480,7 +480,7 @@
   async function heartbeat() {
     ultimoHeartbeat = Date.now();
     const ok = seletoresOk();
-    await bg({ type: 'HEARTBEAT', dados: { aba_ok: ok.chatToggleButton === true, aba_visivel: visivel(), seletores_ok: ok, url: location.href.split('?')[0], ...(ultimaLeitura ? { leitura: ultimaLeitura } : {}) } });
+    await bg({ type: 'HEARTBEAT', dados: { aba_ok: ok.chatToggleButton === true, aba_visivel: visivel(), seletores_ok: ok, url: location.href.split('?')[0], ...(ultimaLeitura ? { leitura: ultimaLeitura } : {}), ...(modalBloqueando ? { modal_bloqueando: modalBloqueando } : {}) } });
     await bg({ type: 'ESTADO', ...nivelEstado(ok, humanoRecente()), visivel: visivel(), seletores_ok: ok });
   }
 
@@ -513,6 +513,33 @@
     }
   }
 
+  // ── Modais bloqueantes (ver modais.js) ────────────────────────────────────
+
+  const MODAIS = window.ORTEX_MODAIS;
+  let modalBloqueando = null; // resumo dos diálogos que não sabemos fechar — vai no heartbeat
+
+  /** Fecha modais informativos ("Ok, entendi"); os que pedem confirmação da loja só são reportados. */
+  async function tratarModais() {
+    if (!MODAIS) return;
+    let fechados = 0;
+    for (let i = 0; i < 3; i++) { // modais podem vir empilhados
+      const botoes = Array.from(document.querySelectorAll('button')).filter(isVisible).map((el) => ({ el, texto: el.textContent }));
+      const alvo = MODAIS.botaoInformativo(botoes);
+      if (!alvo) break;
+      alvo.el.click();
+      fechados++;
+      LOG('modal informativo fechado');
+      await sleep(600);
+    }
+    const dialogos = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).filter(isVisible).map((el) => ({
+      texto: el.textContent,
+      botoes: Array.from(el.querySelectorAll('button')).filter(isVisible).map((b) => ({ texto: b.textContent })),
+    }));
+    const bloqueios = MODAIS.bloqueiosNaoResolvidos(dialogos);
+    modalBloqueando = bloqueios.length ? bloqueios : null;
+    if (fechados || bloqueios.length) ultimoHeartbeat = 0; // reporta já no próximo ciclo
+  }
+
   // ── Ciclo ─────────────────────────────────────────────────────────────────
 
   let processando = false;
@@ -525,6 +552,7 @@
       if (!ctx?.ok || !ctx.designada || !ctx.ativo || !ctx.configurado) return;
 
       if (Date.now() - ultimaConfig > CONFIG_MS) await carregarConfig();
+      if (!humanoRecente()) await tratarModais();
       if (Date.now() - ultimoHeartbeat > HEARTBEAT_MS) await heartbeat();
       if (humanoRecente()) return;
 

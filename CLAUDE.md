@@ -190,7 +190,7 @@ arretado/                        ← raiz Django
 │   │                                da equipe se a extensão ficar offline com trabalho pendente) · gerar_token_extensao
 │   └── views.py                  ← endpoints /extensao/ (config, heartbeat, fila/reservar, fila/{id}/resultado)
 │                                    + CRM (configuracao, modelos, mensagens, status-extensao, tokens)
-├── extensao-ifood-chat/          ← extensão Chrome MV3 (v1.0.6, fora do Django, carregada sem compactação). `leitura.js`
+├── extensao-ifood-chat/          ← extensão Chrome MV3 (v1.0.7, fora do Django, carregada sem compactação). `leitura.js`
 │                                    = funções puras da leitura de mensagens (Fase 5A), testes em `tests/` (`node --test`).
 │                                    background.js (toda a rede + aba designada + badge), content.js
 │                                    (relógio, fluxos de abrir conversa, trava de conversa errada),
@@ -1143,4 +1143,5 @@ Infra já configurada em produção (não precisa recriar):
 - Não expor a porta de depuração do Chromium (9222) nem o noVNC (6080) fora do loopback; `.env` do `infra/gestor-bot/` (senha do VNC) nunca vai pro git
 - Não depender só do supervisord pro `gestor-bot`: ele não enxerga Chromium travado com o processo vivo (daí o watchdog); extensão parada/iFood deslogado só o alerta cobre
 - **Leitura de mensagens do cliente (Fase 5A)** — `leitura_chat_ativa` nasce `False` e nunca é ligada por migration/seed (ler a conversa apaga o "não lida" do Gestor). A extensão só lê com a fila de envio vazia (`reservar/` 204) e UMA conversa por ciclo; "não lida" = contador na coluna do horário do item da lista (estrutura + texto, nunca classe, nunca `action-button-badge`/`pending-tag`); falha de leitura vai no heartbeat (`ultimo_diagnostico.leitura`), nunca como falha de `MensagemChat`. `mensagens-recebidas/` só grava (204) e nunca chama IA; balão `loja` que não é eco de uma saída nossa = equipe digitando → `ConversaChat.modo='humano'`
+- **Modais do Gestor (ext. 1.0.7, `modais.js`)** — a extensão fecha sozinha só modal informativo (botão "Ok, entendi"/"Entendi"/"Ok", lista fechada) no início do ciclo. Modal que confirma ação da loja ("Sim, estou pronto", abrir/fechar loja) NUNCA é clicado: vai no heartbeat (`ultimo_diagnostico.modal_bloqueando`) pra equipe decidir. Sintoma de modal bloqueando: fila com `rota_nao_abriu` em sequência
 - Não ligar `chat_ativo` nem desligar o modo seguro da extensão sem confirmar o estado atual (aceite da Fase 2 já dado em 20/out; ligar continua sendo decisão do usuário)

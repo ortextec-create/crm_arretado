@@ -115,6 +115,12 @@ class ExtensaoHeartbeatView(ExtensaoBaseView):
                 'erro': str(leitura.get('erro') or '')[:80],
                 'em': str(leitura.get('em') or '')[:40],
             }
+        modal = d.get('modal_bloqueando')
+        if isinstance(modal, list) and modal:  # diálogo que a extensão não fecha sozinha (pede confirmação da loja)
+            token.ultimo_diagnostico['modal_bloqueando'] = [
+                {'texto': str(m.get('texto') or '')[:120], 'botoes': [str(b)[:40] for b in (m.get('botoes') or [])[:4]]}
+                for m in modal[:3] if isinstance(m, dict)
+            ]
         token.save(update_fields=['ultimo_heartbeat', 'versao_extensao', 'ultimo_diagnostico'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
