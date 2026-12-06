@@ -22,3 +22,13 @@ test('bloqueios: só reporta o diálogo sem botão informativo', () => {
   assert.equal(r[0].texto, 'Sua loja está prestes a abrir.');
   assert.deepEqual(r[0].botoes, ['Sim, estou pronto']);
 });
+
+test('diálogo/gaveta em status-closed ou vazio não é bloqueio', () => {
+  const r = bloqueiosNaoResolvidos([
+    { classe: '_dialog-wrapper_1pk5u_1 _status-closed_1pk5u_27', texto: 'Imprimir QR code pendente', botoes: [{ texto: 'Fechar' }] },
+    { classe: '_drawer_hh7e9_4', texto: '', botoes: [] },
+    { classe: '_dialog_x', texto: 'Sua loja está prestes a abrir.', botoes: [{ texto: 'Sim, estou pronto' }] },
+  ]);
+  assert.equal(r.length, 1);
+  assert.match(r[0].texto, /prestes a abrir/);
+});

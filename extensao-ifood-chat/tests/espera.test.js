@@ -46,3 +46,14 @@ test('interrupção (antesDeConferir lança) propaga', async () => {
   const waitUntil = criarWaitUntil({ sleep: async () => {}, agora: () => 0, antesDeConferir: () => { throw new Error('interrompido'); } });
   await assert.rejects(() => waitUntil(() => null, 1000), /interrompido/);
 });
+
+test('deveRecarregar: só com fila vazia, sem humano e aba velha; 0 desliga', () => {
+  const { deveRecarregar } = require('../espera.js');
+  const base = { idadeMs: 5 * 3600_000, maxMs: 4 * 3600_000, filaVazia: true, humanoRecente: false };
+  assert.equal(deveRecarregar(base), true);
+  assert.equal(deveRecarregar({ ...base, filaVazia: false }), false);
+  assert.equal(deveRecarregar({ ...base, humanoRecente: true }), false);
+  assert.equal(deveRecarregar({ ...base, idadeMs: 3600_000 }), false);
+  assert.equal(deveRecarregar({ ...base, maxMs: 0 }), false);
+  assert.equal(deveRecarregar({ ...base, maxMs: undefined }), false);
+});

@@ -36,7 +36,9 @@
     scrollPasso: 400,
     fechar: 500,
     entreMensagens: 2500,
+    recarregarAposMs: 4 * 3600_000, // reciclagem preventiva da aba; 0 desliga (configurável em tempos_ms)
   };
+  const INICIO_PAGINA = Date.now();
 
   const CFG = { intervalo_segundos: 5, pausa_interacao_segundos: 15 };
   const LEITURA = window.ORTEX_LEITURA;
@@ -532,6 +534,7 @@
       await sleep(600);
     }
     const dialogos = Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"]')).filter(isVisible).map((el) => ({
+      classe: typeof el.className === 'string' ? el.className : '',
       texto: el.textContent,
       botoes: Array.from(el.querySelectorAll('button')).filter(isVisible).map((b) => ({ texto: b.textContent })),
     }));
@@ -573,6 +576,11 @@
       }
       // Envio tem prioridade: só lê quando reservar/ devolveu 204, no máximo UMA conversa por ciclo.
       if (filaVazia && leituraAtiva && !humanoRecente()) await lerUmaConversa();
+      if (window.ORTEX_ESPERA.deveRecarregar({ idadeMs: Date.now() - INICIO_PAGINA, maxMs: T.recarregarAposMs, filaVazia, humanoRecente: humanoRecente() })) {
+        LOG('reciclando a aba do Gestor (reload preventivo)');
+        pararRelogio();
+        location.reload();
+      }
     } catch (e) {
       LOG('erro no ciclo', e);
     } finally {

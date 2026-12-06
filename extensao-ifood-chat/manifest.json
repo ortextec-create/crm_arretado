@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ortex – iFood Chat",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Envia no chat do Gestor de Pedidos iFood as mensagens enfileiradas pelo CRM e lê as respostas dos clientes.",
   "permissions": ["storage", "scripting", "tabs"],
   "host_permissions": ["https://gestordepedidos.ifood.com.br/*"],

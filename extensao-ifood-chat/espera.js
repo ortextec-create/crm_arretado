@@ -24,7 +24,16 @@
     };
   }
 
-  const api = { criarWaitUntil, MIN_CONFERENCIAS };
+  /**
+   * Reciclagem preventiva da aba do Gestor (SPA de longa duração acumula estado e o chat deixa de abrir).
+   * Só recarrega com a fila vazia e ninguém mexendo na aba. `maxMs` 0/ausente = desligado.
+   */
+  function deveRecarregar({ idadeMs, maxMs, filaVazia, humanoRecente }) {
+    if (!(maxMs > 0)) return false;
+    return filaVazia === true && !humanoRecente && idadeMs >= maxMs;
+  }
+
+  const api = { criarWaitUntil, MIN_CONFERENCIAS, deveRecarregar };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.ORTEX_ESPERA = api;
 })(typeof window !== 'undefined' ? window : globalThis);
