@@ -15,4 +15,8 @@ exec chromium \
   --disable-renderer-backgrounding \
   --disable-backgrounding-occluded-windows \
   --lang=pt-BR \
+  --disable-gpu \
+  --force-prefers-reduced-motion \
+  --disable-smooth-scrolling \
+  --mute-audio \
   https://gestordepedidos.ifood.com.br
