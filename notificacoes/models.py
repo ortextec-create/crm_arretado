@@ -71,6 +71,7 @@ class HistoricoMensagem(models.Model):
         ('alerta_vencimento', 'Alerta de Vencimento Financeiro'),
         ('backup', 'Alerta de Backup'),
         ('alerta_extensao', 'Alerta de Extensão Offline (atendimento iFood)'),
+        ('alerta_avaliacao', 'Alerta de Avaliação iFood (equipe)'),
         ('lembrete_pagamento', 'Lembrete de Pagamento (cliente)'),
         ('cobranca',           'Cobrança (cliente)'),
     ]

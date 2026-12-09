@@ -35,6 +35,7 @@ INSTALLED_APPS = [
     'empresas',
     'cobranca',
     'atendimento',
+    'avaliacoes',
 ]
 
 MIDDLEWARE = [
@@ -125,6 +126,8 @@ EVOLUTION_INSTANCE = os.getenv('EVOLUTION_INSTANCE', 'arretado')
 # key da Ortex, nunca fica em model/banco. Sem isso, a camada de IA falha
 # graciosamente (metodo_extracao='falhou'), nunca trava o fluxo.
 ANTHROPIC_API_KEY = os.getenv('ANTHROPIC_API_KEY', '')
+# Chave de IA do app de avaliações (ver AVALIACOES.md)
+API_IA = os.getenv('API_IA', '')
 
 # WhatsApp — Twilio (desativado)
 TWILIO_ACCOUNT_SID    = os.getenv('TWILIO_ACCOUNT_SID', '')

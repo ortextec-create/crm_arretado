@@ -42,6 +42,10 @@ export const ACAO_LABEL = {
   evento_retomado: 'Evento retomado',
   adiamento_prorrogado: 'Adiamento prorrogado',
   adiamento_encerrado: 'Adiamento encerrado',
+  config_avaliacoes_alterada: 'Configuração de avaliações alterada',
+  avaliacao_resposta_aprovada: 'Resposta de avaliação aprovada',
+  avaliacao_resposta_manual: 'Resposta de avaliação escrita pela equipe',
+  avaliacao_descartada: 'Avaliação marcada para não responder',
 }
 
 export const ACAO_COR = {
@@ -84,6 +88,10 @@ export const ACAO_COR = {
   evento_retomado: 'var(--verde)',
   adiamento_prorrogado: 'var(--caramelo)',
   adiamento_encerrado: '#ef4444',
+  config_avaliacoes_alterada: 'var(--caramelo)',
+  avaliacao_resposta_aprovada: 'var(--verde)',
+  avaliacao_resposta_manual: 'var(--verde)',
+  avaliacao_descartada: '#ef4444',
 }
 
 export function dataFmt(iso) {

@@ -23,6 +23,7 @@ CANCEL_URL      = f'{IFOOD_BASE}/order/v1.0/orders/{{order_id}}/requestCancellat
 DISPATCH_URL    = f'{IFOOD_BASE}/order/v1.0/orders/{{order_id}}/dispatch'
 PICKUP_URL      = f'{IFOOD_BASE}/order/v1.0/orders/{{order_id}}/readyToPickup'
 CANCEL_REASONS  = f'{IFOOD_BASE}/order/v1.0/orders/{{order_id}}/cancellationReasons'
+REVIEWS_URL     = IFOOD_BASE + '/review/v2.0/merchants/{merchant_id}/reviews'
 ACCEPT_CANCELLATION_URL  = IFOOD_BASE + '/order/v1.0/orders/{order_id}/cancellationAccept'
 DENY_CANCELLATION_URL    = IFOOD_BASE + '/order/v1.0/orders/{order_id}/cancellationDeny'
 
@@ -183,6 +184,24 @@ class IFoodClient:
             json={'cancellationCode': reason_code, 'reason': reason_description},
         )
         logger.info('Cancelamento solicitado para pedido %s (código %s)', order_id, reason_code)
+
+    # ─── AVALIAÇÕES (Reviews v2.0 — ver AVALIACOES.md) ───────────────────────
+
+    def listar_avaliacoes(self, **params) -> dict:
+        """GET /review/v2.0/merchants/{merchant_id}/reviews — `replyStatus` NÃO filtra, decidir pelo `status`."""
+        url = REVIEWS_URL.format(merchant_id=self.config.merchant_id)
+        return self._request('GET', url, params=params).json()
+
+    def obter_avaliacao(self, review_id: str) -> dict:
+        """GET .../reviews/{review_id} — único que traz `customerName` e `questions`."""
+        url = REVIEWS_URL.format(merchant_id=self.config.merchant_id) + f'/{review_id}'
+        return self._request('GET', url).json()
+
+    def responder_avaliacao(self, review_id: str, texto: str) -> dict:
+        """POST .../reviews/{review_id}/answers {"text"} — path ainda NÃO validado contra a API real."""
+        url = REVIEWS_URL.format(merchant_id=self.config.merchant_id) + f'/{review_id}/answers'
+        resp = self._request('POST', url, json={'text': texto})
+        return resp.json() if resp.text else {}
 
     # ─── TESTE DE CONEXÃO ────────────────────────────────────────────────────
 

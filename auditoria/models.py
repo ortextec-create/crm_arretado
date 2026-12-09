@@ -61,6 +61,10 @@ class LogAuditoria(models.Model):
     ACAO_EVENTO_RETOMADO = 'evento_retomado'
     ACAO_ADIAMENTO_PRORROGADO = 'adiamento_prorrogado'
     ACAO_ADIAMENTO_ENCERRADO = 'adiamento_encerrado'
+    ACAO_CONFIG_AVALIACOES_ALTERADA = 'config_avaliacoes_alterada'
+    ACAO_AVALIACAO_RESPOSTA_APROVADA = 'avaliacao_resposta_aprovada'
+    ACAO_AVALIACAO_RESPOSTA_MANUAL = 'avaliacao_resposta_manual'
+    ACAO_AVALIACAO_DESCARTADA = 'avaliacao_descartada'
 
     # NOTA: choices é só documentação/UI (dropdown do frontend) — o campo é
     # CharField livre por baixo, então futuros apps (pagamentos, contratos,
@@ -125,6 +129,10 @@ class LogAuditoria(models.Model):
         (ACAO_EVENTO_RETOMADO, 'Evento retomado'),
         (ACAO_ADIAMENTO_PRORROGADO, 'Adiamento prorrogado'),
         (ACAO_ADIAMENTO_ENCERRADO, 'Adiamento encerrado'),
+        (ACAO_CONFIG_AVALIACOES_ALTERADA, 'Configuração de avaliações alterada'),
+        (ACAO_AVALIACAO_RESPOSTA_APROVADA, 'Resposta de avaliação aprovada'),
+        (ACAO_AVALIACAO_RESPOSTA_MANUAL, 'Resposta de avaliação escrita pela equipe'),
+        (ACAO_AVALIACAO_DESCARTADA, 'Avaliação marcada para não responder'),
     ]
 
     usuario = models.ForeignKey(
