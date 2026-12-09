@@ -19,12 +19,18 @@ PAGE_SIZE = 50
 MAX_PAGINAS = 200  # trava de segurança contra loop infinito
 
 
+STATUS_REMOVIDA = ('INVALID', 'DISCARDED')  # violou diretrizes / removida pelo iFood
+STATUS_EM_PROCESSAMENTO = 'CREATED'  # ainda não elegível; entra quando virar NOT_REPLIED
+
+
 def _tem_resposta(item):
     return item.get('status') != 'NOT_REPLIED' or bool(item.get('replies'))
 
 
 def situacao_inicial(item):
     """Decide a situação de uma avaliação NOVA a partir do payload (função pura)."""
+    if item.get('status') in STATUS_REMOVIDA:
+        return 'ignorada'
     if not (item.get('comment') or '').strip():
         return 'sem_comentario'
     if _tem_resposta(item):
@@ -84,11 +90,15 @@ def _upsert(config_ifood, cfg, cliente, item, agora, dry_run):
         existente.resposta_ifood = _texto_resposta_existente(item) or existente.resposta_ifood
         existente.payload = item
         existente.sincronizada_em = agora
-        if not existente.terminal and _tem_resposta(item):
+        if not existente.terminal and status_ifood in STATUS_REMOVIDA:
+            existente.situacao = 'ignorada'
+        elif not existente.terminal and _tem_resposta(item) and status_ifood != STATUS_EM_PROCESSAMENTO:
             existente.situacao = 'respondida_fora'
         existente.save()
         return existente.situacao
 
+    if status_ifood == STATUS_EM_PROCESSAMENTO:
+        return 'em_processamento'  # não grava: a próxima sincronização pega quando virar NOT_REPLIED
     situacao = situacao_inicial(item)
     if dry_run:
         return situacao

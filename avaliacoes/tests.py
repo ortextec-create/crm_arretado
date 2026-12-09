@@ -54,6 +54,8 @@ class SituacaoInicialTests(TestCase):
         self.assertEqual(situacao_inicial(item('c', status='PUBLISHED')), 'respondida_fora')
         self.assertEqual(situacao_inicial(item('d', replies=[{'text': 'ok'}])), 'respondida_fora')
         self.assertEqual(situacao_inicial(item('e')), 'aguardando_ia')
+        self.assertEqual(situacao_inicial(item('f', status='DISCARDED')), 'ignorada')
+        self.assertEqual(situacao_inicial(item('g', status='INVALID', comment=None)), 'ignorada')
 
 
 class SincronizarTests(Base):
@@ -98,6 +100,18 @@ class SincronizarTests(Base):
         AvaliacaoIFood.objects.update(situacao='respondida')
         sincronizar_config(self.config, cliente=ClienteFalso([item('1', status='PUBLISHED')]))
         self.assertEqual(AvaliacaoIFood.objects.get().situacao, 'respondida')
+
+    def test_created_nao_grava_ate_virar_not_replied(self):
+        r = sincronizar_config(self.config, cliente=ClienteFalso([item('1', status='CREATED')]))
+        self.assertEqual(AvaliacaoIFood.objects.count(), 0)
+        self.assertEqual(r['em_processamento'], 1)
+        sincronizar_config(self.config, cliente=ClienteFalso([item('1')]))
+        self.assertEqual(AvaliacaoIFood.objects.get().situacao, 'aguardando_ia')
+
+    def test_removida_depois_vira_ignorada(self):
+        sincronizar_config(self.config, cliente=ClienteFalso([item('1')]))
+        sincronizar_config(self.config, cliente=ClienteFalso([item('1', status='DISCARDED')]))
+        self.assertEqual(AvaliacaoIFood.objects.get().situacao, 'ignorada')
 
     def test_dry_run_nao_grava(self):
         sincronizar_config(self.config, cliente=ClienteFalso([item('1')]), dry_run=True)

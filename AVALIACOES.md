@@ -140,15 +140,22 @@ mapeamento a partir do payload sai daqui.
 | `status` ≠ `NOT_REPLIED` | tratado como "já respondida/fechada" (`respondida_fora`), exceto sem comentário, que fica `sem_comentario` |
 | Sem comentário | a listagem não traz `comment`; ela chega como `PUBLISHED` |
 
-### Resposta validada (09/dez/2026, loja de teste)
+### Respostas do suporte e testes (09/dez/2026)
 
-- `POST /review/v2.0/merchants/{merchantId}/reviews/{reviewId}/answers` com `{"text": "..."}` → `200`
-  `{"createdAt","reviewId","text"}`. Path e corpo da documentação confirmados.
-- **Logo após responder, o `status` da avaliação continua `NOT_REPLIED`**, mas `replies` passa a trazer
-  `[{"createdAt","text","from":"MERCHANT"}]`. Por isso "já respondida" = `status` ≠ `NOT_REPLIED` **ou** `replies` não vazio
-  (a sincronização já usa os dois sinais). Não confiar só no `status`.
-- Ainda não visto: o `status` final depois do período de edição (10 min), e os outros valores de `status`
-  (moderada, removida). Reconferir a avaliação `05e516ee…` mais tarde.
+- **Habilitação:** o módulo precisa ser habilitado no app **pelo suporte do iFood** (não há opção no Portal).
+- **Checklist de homologação** (informado pela IA do suporte, a confirmar com humano): listar avaliações, obter detalhes,
+  responder uma avaliação nova e **incluir a documentação da Política de Avaliações**. Pode ser feita na loja de teste;
+  recomendam testar também em loja real.
+- **Status do ciclo de vida:** `CREATED` (em processamento) · `NOT_REPLIED` (aguardando resposta) · `REPLIED` (respondida) ·
+  `PUBLISHED` · `INVALID` (violou diretrizes) · `DISCARDED` (removida). A sincronização: `CREATED` não grava ainda;
+  `INVALID`/`DISCARDED` → `ignorada`; qualquer status ≠ `NOT_REPLIED` ou `replies` preenchido → `respondida_fora`.
+- **`POST .../answers` validado:** `200 {"createdAt","reviewId","text"}`. Logo após responder, o `status` seguiu `NOT_REPLIED`
+  com `replies` preenchido (`from: MERCHANT`); alguns minutos depois virou **`PUBLISHED`**. Ciclo observado:
+  `NOT_REPLIED` → resposta → `PUBLISHED`. Avaliação sem comentário já nasce `PUBLISHED` e sem `replies`.
+- **`replyStatus` não filtra** com nenhum valor (`NOT_REPLIED`, `REPLIED`, `PUBLISHED`…), nem `status`/`statuses`/`reviewStatus`.
+  O suporte disse que deveria filtrar; na prática não. Filtrar sempre no código.
+- **Pendente:** documento da **Política de Avaliações** (como a loja trata e responde avaliações: revisão humana, nunca
+  prometer compensação, nunca pedir contato externo, escalonamento de casos graves). Precisa existir antes de pedir homologação.
 
 **Chave de IA:** a variável no `.env` é `API_IA` (`settings.API_IA`), validada contra a API em 07/dez/2026.
 Onde esta spec diz `ANTHROPIC_API_KEY`, ler `API_IA`. O modelo padrão passa a ser `claude-haiku-5-5`.
