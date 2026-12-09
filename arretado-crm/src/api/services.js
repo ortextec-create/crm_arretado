@@ -545,3 +545,19 @@ export const atendimentoApi = {
 export const sistemaApi = {
   versao: () => api.get('/versao/'),
 }
+export const avaliacoesApi = {
+  configuracao: {
+    get:    ()     => api.get('/avaliacoes/configuracao/'),
+    update: (data) => api.patch('/avaliacoes/configuracao/', data),
+  },
+  list:        (params = {}) => api.get('/avaliacoes/avaliacoes/', { params }),
+  detalhe:     (id)          => api.get(`/avaliacoes/avaliacoes/${id}/`),
+  responder:   (id, texto)   => api.post(`/avaliacoes/avaliacoes/${id}/responder/`, { texto }),
+  validarTexto:(texto)       => api.post('/avaliacoes/validar-texto/', { texto }),
+  sincronizar: ()            => api.post('/avaliacoes/sincronizar/'),
+  // Só existem na instância isolada de homologação (404 em produção)
+  aoVivo: {
+    listar:  (params = {}) => api.get('/avaliacoes/ao-vivo/avaliacoes/', { params }),
+    detalhe: (reviewId)    => api.get(`/avaliacoes/ao-vivo/avaliacoes/${encodeURIComponent(reviewId)}/`),
+  },
+}

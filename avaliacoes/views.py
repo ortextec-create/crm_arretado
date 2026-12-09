@@ -1,0 +1,192 @@
+import logging
+
+from django.conf import settings
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from auditoria.models import LogAuditoria
+from auditoria.utils import registrar
+from empresas.models import Empresa
+from ifood.ifood_client import REVIEWS_URL, IFoodAPIError, IFoodClient
+from ifood.models import ConfiguracaoIFood
+from usuarios.authentication import TokenAuthentication
+from usuarios.permissions import IsAdminRole
+
+from . import servico
+from .models import AvaliacaoIFood, ConfiguracaoAvaliacoes
+from .serializers import AvaliacaoDetalheSerializer, AvaliacaoSerializer, ConfiguracaoAvaliacoesSerializer
+from .sincronizacao import sincronizar
+from .validacao import validar_texto
+
+logger = logging.getLogger(__name__)
+
+
+def modo_homologacao():
+    """Só a instância isolada (config.settings_homologacao) liga isto. Em produção é sempre False."""
+    return bool(getattr(settings, 'AVALIACOES_MODO_HOMOLOGACAO', False))
+
+
+def _resolver_empresa(request):
+    """`?empresa=<id>` > `empresa_ativa` do usuário > `Empresa.get_padrao()`."""
+    param = request.query_params.get('empresa')
+    if param and param != 'todas':
+        return get_object_or_404(Empresa, pk=param)
+    if getattr(request.user, 'empresa_ativa_id', None):
+        return request.user.empresa_ativa
+    return Empresa.get_padrao()
+
+
+class CrmAuthMixin:
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+
+class ConfiguracaoView(CrmAuthMixin, APIView):
+    def _payload(self, cfg):
+        return {**ConfiguracaoAvaliacoesSerializer(cfg).data, 'modo_homologacao': modo_homologacao()}
+
+    def get(self, request):
+        return Response(self._payload(ConfiguracaoAvaliacoes.get(_resolver_empresa(request))))
+
+    def patch(self, request):
+        cfg = ConfiguracaoAvaliacoes.get(_resolver_empresa(request))
+        campos = list(request.data.keys())
+        antes = {c: str(getattr(cfg, c)) for c in campos if hasattr(cfg, c)}
+        ser = ConfiguracaoAvaliacoesSerializer(cfg, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        ser.save()
+        depois = {c: str(getattr(cfg, c)) for c in campos if hasattr(cfg, c)}
+        registrar(request.user, LogAuditoria.ACAO_CONFIG_AVALIACOES_ALTERADA,
+                  detalhes={'empresa': cfg.empresa_id, 'antes': antes, 'depois': depois}, request=request)
+        return Response(self._payload(cfg))
+
+
+class AvaliacaoListView(CrmAuthMixin, APIView):
+    """Filtros: situacao (repetível), nota_min, nota_max, data_inicio, data_fim, com_comentario, limit (máx. 200)."""
+
+    def get(self, request):
+        qs = AvaliacaoIFood.objects.filter(empresa=_resolver_empresa(request))
+        p = request.query_params
+        if p.getlist('situacao'):
+            qs = qs.filter(situacao__in=p.getlist('situacao'))
+        if p.get('nota_min'):
+            qs = qs.filter(nota__gte=p['nota_min'])
+        if p.get('nota_max'):
+            qs = qs.filter(nota__lte=p['nota_max'])
+        if p.get('data_inicio'):
+            qs = qs.filter(criada_em_ifood__date__gte=p['data_inicio'])
+        if p.get('data_fim'):
+            qs = qs.filter(criada_em_ifood__date__lte=p['data_fim'])
+        if p.get('com_comentario') in ('1', 'true'):
+            qs = qs.exclude(comentario='')
+        try:
+            limit = max(1, min(int(p.get('limit', 100)), 200))
+        except ValueError:
+            raise ValidationError({'limit': 'Número inválido.'})
+        return Response(AvaliacaoSerializer(qs[:limit], many=True).data)
+
+
+class AvaliacaoDetalheView(CrmAuthMixin, APIView):
+    def get(self, request, pk):
+        av = get_object_or_404(AvaliacaoIFood.objects.prefetch_related('respostas'), pk=pk,
+                               empresa=_resolver_empresa(request))
+        return Response(AvaliacaoDetalheSerializer(av).data)
+
+
+class ResponderView(CrmAuthMixin, APIView):
+    def post(self, request, pk):
+        av = get_object_or_404(AvaliacaoIFood, pk=pk, empresa=_resolver_empresa(request))
+        texto = request.data.get('texto', '')
+        try:
+            resposta = servico.enviar_resposta(av, texto, origem='humano', autor=request.user,
+                                               homologacao=modo_homologacao())
+        except servico.ErroValidacao as exc:
+            return Response({'detail': ' '.join(exc.erros), 'erros': exc.erros}, status=status.HTTP_400_BAD_REQUEST)
+        except servico.EnvioNaoPermitido as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except servico.ErroIFood as exc:
+            return Response(
+                {'detail': 'O iFood recusou a resposta.', 'ifood_status': exc.status_code, 'ifood_corpo': exc.corpo},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        registrar(request.user, LogAuditoria.ACAO_AVALIACAO_RESPOSTA_MANUAL,
+                  detalhes={'avaliacao': av.pk, 'review_id': av.review_id}, request=request)
+        av.refresh_from_db()
+        return Response(AvaliacaoDetalheSerializer(av).data)
+
+
+class ValidarTextoView(CrmAuthMixin, APIView):
+    """Contador da tela: não envia nada."""
+
+    def post(self, request):
+        cfg = ConfiguracaoAvaliacoes.get(_resolver_empresa(request))
+        final, erros = validar_texto(request.data.get('texto', ''), cfg.assinatura, cfg.empresa.nome)
+        return Response({'ok': not erros, 'tamanho': len(final), 'limite': 300, 'erros': erros})
+
+
+class SincronizarView(CrmAuthMixin, APIView):
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def post(self, request):
+        empresa = _resolver_empresa(request)
+        resultado = sincronizar(empresa_id=empresa.pk, dias=int(request.data.get('dias', 8)))
+        cfg = ConfiguracaoAvaliacoes.get(empresa)
+        return Response({
+            'resultado': {str(k): dict(v) for k, v in resultado.items()},
+            'ultima_sincronizacao_em': cfg.ultima_sincronizacao_em,
+            'ultimo_erro_sincronizacao': cfg.ultimo_erro_sincronizacao,
+        })
+
+
+# ─── Ao vivo (só instância de homologação) ─────────────────────────────────────
+
+PARAMS_LISTAGEM = ('page', 'pageSize', 'dateFrom', 'dateTo', 'sort', 'sortBy', 'addCount')
+
+
+class AoVivoBase(CrmAuthMixin, APIView):
+    """Repassa a chamada ao iFood e devolve a requisição + a resposta CRUA (inclusive erros), para a gravação."""
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not modo_homologacao():
+            from django.http import Http404
+            raise Http404
+
+    def _config(self, request):
+        config = ConfiguracaoIFood.objects.filter(empresa=_resolver_empresa(request)).order_by('pk').first()
+        if not config:
+            raise ValidationError({'detail': 'Empresa sem ConfiguracaoIFood.'})
+        return config
+
+    def _chamar(self, config, sufixo='', params=None):
+        url = REVIEWS_URL.format(merchant_id=config.merchant_id) + sufixo
+        cliente = IFoodClient(config)
+        try:
+            resp = cliente._request('GET', url, params=params or {})
+            http, corpo = resp.status_code, resp.json()
+        except IFoodAPIError as exc:
+            http = exc.status_code
+            try:
+                corpo = exc.response.json()
+            except Exception:  # noqa: BLE001
+                corpo = {'raw': exc.response.text[:500] if exc.response is not None else str(exc)}
+        return Response({
+            'requisicao': {'metodo': 'GET', 'url': url, 'params': params or {}},
+            'status_http': http,
+            'resposta': corpo,
+        })
+
+
+class AoVivoListarView(AoVivoBase):
+    def get(self, request):
+        params = {k: request.query_params[k] for k in PARAMS_LISTAGEM if request.query_params.get(k)}
+        return self._chamar(self._config(request), params=params)
+
+
+class AoVivoDetalheView(AoVivoBase):
+    def get(self, request, review_id):
+        return self._chamar(self._config(request), sufixo=f'/{review_id}')

@@ -128,6 +128,8 @@ EVOLUTION_INSTANCE = os.getenv('EVOLUTION_INSTANCE', 'arretado')
 ANTHROPIC_API_KEY = os.getenv('ANTHROPIC_API_KEY', '')
 # Chave de IA do app de avaliações (ver AVALIACOES.md)
 API_IA = os.getenv('API_IA', '')
+# Só a instância isolada de homologação (settings_homologacao.py) liga isto; em produção é sempre False.
+AVALIACOES_MODO_HOMOLOGACAO = False
 
 # WhatsApp — Twilio (desativado)
 TWILIO_ACCOUNT_SID    = os.getenv('TWILIO_ACCOUNT_SID', '')

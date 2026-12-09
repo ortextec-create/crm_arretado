@@ -29,6 +29,7 @@ const MODULOS_OCULTAVEIS = [
   { slug: 'integracoes/pdv/catalogo', label: 'Catálogo PDV' },
   { slug: 'integracoes/anotaai', label: 'Anota AI' },
   { slug: 'atendimento', label: 'Atendimento iFood' },
+  { slug: 'avaliacoes', label: 'Avaliações iFood' },
   { slug: 'taxas-entrega', label: 'Taxas de Entrega' },
 ]
 
