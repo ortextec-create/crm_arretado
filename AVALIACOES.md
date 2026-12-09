@@ -140,11 +140,15 @@ mapeamento a partir do payload sai daqui.
 | `status` ≠ `NOT_REPLIED` | tratado como "já respondida/fechada" (`respondida_fora`), exceto sem comentário, que fica `sem_comentario` |
 | Sem comentário | a listagem não traz `comment`; ela chega como `PUBLISHED` |
 
-### Ainda não validado
+### Resposta validada (09/dez/2026, loja de teste)
 
-- `POST .../reviews/{id}/answers`: o path e o corpo `{"text": ...}` vêm da documentação, **sem teste real**.
-  Só testar com autorização, porque publica um texto.
-- Outros valores de `status` (ex.: resposta já enviada, moderada, removida).
+- `POST /review/v2.0/merchants/{merchantId}/reviews/{reviewId}/answers` com `{"text": "..."}` → `200`
+  `{"createdAt","reviewId","text"}`. Path e corpo da documentação confirmados.
+- **Logo após responder, o `status` da avaliação continua `NOT_REPLIED`**, mas `replies` passa a trazer
+  `[{"createdAt","text","from":"MERCHANT"}]`. Por isso "já respondida" = `status` ≠ `NOT_REPLIED` **ou** `replies` não vazio
+  (a sincronização já usa os dois sinais). Não confiar só no `status`.
+- Ainda não visto: o `status` final depois do período de edição (10 min), e os outros valores de `status`
+  (moderada, removida). Reconferir a avaliação `05e516ee…` mais tarde.
 
 **Chave de IA:** a variável no `.env` é `API_IA` (`settings.API_IA`), validada contra a API em 07/dez/2026.
 Onde esta spec diz `ANTHROPIC_API_KEY`, ler `API_IA`. O modelo padrão passa a ser `claude-haiku-5-5`.
