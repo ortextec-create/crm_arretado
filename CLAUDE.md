@@ -190,7 +190,7 @@ arretado/                        ← raiz Django
 │   │                                da equipe se a extensão ficar offline com trabalho pendente) · gerar_token_extensao
 │   └── views.py                  ← endpoints /extensao/ (config, heartbeat, fila/reservar, fila/{id}/resultado)
 │                                    + CRM (configuracao, modelos, mensagens, status-extensao, tokens)
-├── extensao-ifood-chat/          ← extensão Chrome MV3 (v1.0.8, fora do Django, carregada sem compactação). `leitura.js`
+├── extensao-ifood-chat/          ← extensão Chrome MV3 (v1.0.9, fora do Django, carregada sem compactação). `leitura.js`
 │                                    = funções puras da leitura de mensagens (Fase 5A), testes em `tests/` (`node --test`).
 │                                    background.js (toda a rede + aba designada + badge), content.js
 │                                    (relógio, fluxos de abrir conversa, trava de conversa errada),

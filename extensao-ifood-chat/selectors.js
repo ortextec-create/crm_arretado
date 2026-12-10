@@ -8,7 +8,9 @@
  */
 window.ORTEX_SELECTORS = {
   // Botão do header que abre o painel "Conversas". NÃO usar o aria-label (muda com não lidas).
+  // Desde 10/dez/2026 o data-test-id fica num invólucro de tooltip: clicar nele não faz nada, o alvo é o <button>.
   chatToggleButton: [
+    '[data-test-id="CONSUMER_CHAT_REBORN_HEADER_ENTRY_POINT"] button',
     '[data-test-id="CONSUMER_CHAT_REBORN_HEADER_ENTRY_POINT"]',
   ],
 
@@ -55,11 +57,13 @@ window.ORTEX_SELECTORS = {
   ],
 
   sendButton: [
-    'button[aria-label="Enviar mensagem"]',
+    // O :not() é obrigatório: o botão que abre o chat nos detalhes tem o mesmo aria-label.
+    'button[aria-label="Enviar mensagem"]:not([data-test-id="ORDER_DISPLAY_CONSUMER_CHAT_ENTRY_POINT"] button)',
   ],
 
   // Botão de chat nos detalhes do pedido (abre a conversa existente ou cria uma)
   orderDetailsChatButton: [
+    '[data-test-id="ORDER_DISPLAY_CONSUMER_CHAT_ENTRY_POINT"] button',
     '[data-test-id="CONSUMER_CHAT_REBORN_MESSAGING_ORDER_DETAILS_ENTRY_POINT"]',
     '[data-testid="CONSUMER_CHAT_REBORN_MESSAGING_ORDER_DETAILS_ENTRY_POINT"]',
   ],

@@ -48,7 +48,7 @@
   let leituraBackoffAte = 0;
   let ultimaLeitura = null;           // {ok, erro, em} — vai no heartbeat
   const HEARTBEAT_MS = 30_000;
-  const CONFIG_MS = 5 * 60_000;
+  const CONFIG_MS = 60_000;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const soDigitos = (s) => String(s || '').replace(/\D/g, '');
@@ -236,11 +236,8 @@
     const acharItem = () => {
       for (const e of queryAll('conversationOrderNumber').els) {
         if (!isVisible(e) || e.textContent.trim() !== alvo) continue;
-        let no = e;
-        while (no && no !== document.body) { // item clicável = ancestral com position:absolute (lista virtual)
-          if (no.style && no.style.position === 'absolute') return no;
-          no = no.parentElement;
-        }
+        // Clica no próprio número: o clique sobe pelos ancestrais. Clicar no invólucro da lista virtual
+        // (position:absolute) não abre a conversa na tela de 10/dez/2026.
         return e;
       }
       return null;
@@ -563,6 +560,8 @@
       let filaVazia = false;
       for (;;) {
         if (humanoRecente()) return;
+        // Relê a configuração também com fila acumulada, senão um conserto de seletor nunca chega.
+        if (Date.now() - ultimaConfig > CONFIG_MS) await carregarConfig();
         const r = await bg({ type: 'RESERVAR' });
         if (!r?.ok) return; // erro de rede/token: nada de ler
         if (r.status === 204 || !r.dados) { filaVazia = true; break; }

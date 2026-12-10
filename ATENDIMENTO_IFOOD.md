@@ -914,7 +914,7 @@ vem de `ConfiguracaoAtendimento`.
 | Chave | Seletor | Status |
 |---|---|---|
 | Rota de detalhe | `#/home/order-display/expedition/<ifood_order_id>` | ✅ 20/out (v0.2). Ressalva: a aba já estava nesse pedido; o critério de aceite da Fase 2 confirma a navegação partindo de outra tela |
-| `chatToggleButton` | `[data-test-id="CONSUMER_CHAT_REBORN_HEADER_ENTRY_POINT"]` | ✅ 20/out. O `aria-label` dele **muda**: "Conversas com clientes" sem pendências, "Você tem N mensagens não lidas" com pendências; não usar o aria-label como seletor |
+| `chatToggleButton` | `[data-test-id="CONSUMER_CHAT_REBORN_HEADER_ENTRY_POINT"] button` (10/dez) | ✅ 20/out. O `aria-label` dele **muda**: "Conversas com clientes" sem pendências, "Você tem N mensagens não lidas" com pendências; não usar o aria-label como seletor |
 | `closeChatButton` | `span.ifdl-icon-close` | ✅ 20/out (3 ocorrências com detalhes abertos: usar a visível mais próxima do painel) |
 | `closeConversationButton` | `[data-testid="close-icon"]` | ✅ 20/out |
 | `orderDetailsChatButton` | `[data-test-id="ORDER_DISPLAY_CONSUMER_CHAT_ENTRY_POINT"] button` | ✅ 10/dez (tela nova do pedido). O de 20/out (`CONSUMER_CHAT_REBORN_MESSAGING_ORDER_DETAILS_ENTRY_POINT`) fica como fallback |
@@ -931,9 +931,10 @@ vem de `ConfiguracaoAtendimento`.
 
 **Tela nova do pedido (10/dez/2026, Web 9.356.1 / Expedição 5.0.8):** o iFood trocou o botão de chat dos
 detalhes e todo envio passou a falhar com `rota_nao_abriu`. Consertado só pela configuração remota
-(`ConfiguracaoExtensao.seletores`); o `selectors.js` embutido ainda tem os seletores antigos. A extensão só
-relê a configuração entre ciclos, então com fila acumulada é preciso reiniciar o Chromium do `gestor-bot`.
-O caminho alternativo pela lista de conversas também falhou nesse dia (título do painel não apareceu): pendente.
+(`ConfiguracaoExtensao.seletores`). Extensão 1.0.9: seletores novos embutidos no `selectors.js`; o
+`data-test-id` do botão "Conversas" passou para um invólucro (o alvo é o `button` dentro dele); na lista, o
+clique é no `h2` "#NNNN" (o invólucro `position:absolute` não abre mais a conversa); a configuração remota é
+relida a cada 60 s, inclusive com fila acumulada.
 
 **Marcador de não lida por conversa (diagnóstico 1.0.5, 01/nov/2026, Gestor real, #6733):**
 - O item da lista (ancestral `position:absolute` do `h2` "#NNNN") tem 3 colunas: avatar (`img`), centro
