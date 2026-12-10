@@ -16,7 +16,8 @@ def validar_texto(texto, assinatura='', loja=''):
     """Devolve (texto_final, erros). `texto_final` já inclui a assinatura. Sem erros → pode enviar."""
     limpo = re.sub(r'\s+', ' ', (texto or '').strip())
     assin = montar_assinatura(assinatura, loja)
-    final = f'{limpo} {assin}'.strip() if assin else limpo
+    # Não repete a assinatura se o texto já termina com ela (ex.: reenvio depois de uma falha).
+    final = f'{limpo} {assin}'.strip() if assin and not limpo.endswith(assin) else limpo
     erros = []
     if len(final) < MIN_CHARS:
         erros.append(f'A resposta precisa ter pelo menos {MIN_CHARS} caracteres (tem {len(final)}).')

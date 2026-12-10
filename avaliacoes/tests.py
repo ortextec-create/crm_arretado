@@ -436,3 +436,96 @@ class MotorTests(MotorBase):
         system, usuario = montar_prompt(self.criar(), self.cfg)
         self.assertIn('Maria', usuario)
         self.assertNotIn('Souza', system + usuario)
+
+
+class FilaEndpointTests(MotorBase):
+    def setUp(self):
+        super().setUp()
+        self.user = self._usuario('admin', 'a@a.com')
+        self.c = self._cliente(self.user)
+
+    def _usuario(self, role, email):
+        u = Usuario(name='Pessoa', email=email, role=role)
+        u.set_password('x')
+        u.auth_token = gerar_token()
+        u.save()
+        u.empresas.add(self.empresa)
+        return u
+
+    def _cliente(self, user):
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f'Token {user.auth_token}')
+        return c
+
+    def post(self, av, acao, dados=None):
+        return self.c.post(f'/api/v1/avaliacoes/avaliacoes/{av.pk}/{acao}/', dados or {}, format='json')
+
+    def sugerida(self):
+        av = self.criar()
+        self.rodar()
+        return av
+
+    def test_aprovar_sem_texto_usa_a_sugestao(self):
+        av = self.sugerida()
+        r = self.post(av, 'aprovar')
+        self.assertEqual((r.status_code, r.data['situacao']), (200, 'respondida'))
+        resposta = av.respostas.get()
+        self.assertEqual((resposta.origem, resposta.autor, resposta.envio_automatico), ('ia', self.user, False))
+
+    def test_aprovar_editado_grava_resposta_humana(self):
+        av = self.sugerida()
+        self.post(av, 'aprovar', {'texto': 'Muito obrigado pela visita!'})
+        self.assertEqual(av.respostas.get(status='enviada').origem, 'humano')
+
+    def test_aprovar_invalido_400_e_terminal_409(self):
+        av = self.sugerida()
+        self.assertEqual(self.post(av, 'aprovar', {'texto': 'oi'}).status_code, 400)
+        self.post(av, 'aprovar')
+        self.assertEqual(self.post(av, 'aprovar').status_code, 409)
+
+    def test_reenvio_depois_de_falha_nao_duplica_assinatura(self):
+        self.cfg.assinatura = 'Equipe {loja}'
+        self.cfg.save()
+        av = self.sugerida()
+        envio = self.ifood.return_value.responder_avaliacao
+        envio.side_effect = IFoodAPIError('x', status_code=500, response=mock.Mock(text='erro'))
+        self.assertEqual(self.post(av, 'aprovar').status_code, 502)
+        envio.side_effect = None
+        self.assertEqual(self.post(av, 'aprovar').status_code, 200)
+        self.assertEqual(envio.call_args[0][1].count('Equipe'), 1)
+
+    def test_regerar_limitado_a_3(self):
+        av = self.sugerida()
+        for _ in range(3):
+            self.assertEqual(self.post(av, 'regerar').status_code, 200)
+        self.assertEqual(self.post(av, 'regerar').status_code, 409)
+        self.assertEqual(av.respostas.filter(status='sugerida').count(), 1)
+
+    def test_regerar_com_ia_fora_502(self):
+        av = self.sugerida()
+        self.ia.side_effect = ia_client.IAAvaliacaoError('x')
+        self.assertEqual(self.post(av, 'regerar').status_code, 502)
+        self.assertEqual(av.respostas.get().status, 'sugerida')
+
+    def test_descartar_audita(self):
+        av = self.sugerida()
+        self.assertEqual(self.post(av, 'descartar', {'motivo': 'teste'}).data['situacao'], 'ignorada')
+        self.assertTrue(LogAuditoria.objects.filter(acao='avaliacao_descartada').exists())
+
+    def test_resumo_e_lista_com_sugestao(self):
+        self.sugerida()
+        self.assertEqual(self.c.get('/api/v1/avaliacoes/resumo/').data['na_fila'], 1)
+        item_lista = self.c.get('/api/v1/avaliacoes/avaliacoes/').data[0]
+        self.assertEqual(item_lista['sugestao']['texto'], SAIDA_OK['texto'])
+
+    def test_empresa_de_outro_usuario_nao_aparece(self):
+        outra = Empresa.objects.create(nome='Outra')
+        c = self._cliente(self._usuario('atendente', 'b@b.com'))
+        self.assertEqual(c.get(f'/api/v1/avaliacoes/avaliacoes/?empresa={outra.pk}').status_code, 404)
+
+    def test_sem_delete(self):
+        av = self.criar()
+        self.assertEqual(self.c.delete(f'/api/v1/avaliacoes/avaliacoes/{av.pk}/').status_code, 405)
+
+
+from auditoria.models import LogAuditoria  # noqa: E402

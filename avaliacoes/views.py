@@ -1,7 +1,11 @@
 import logging
+from datetime import timedelta
 
 from django.conf import settings
+from django.db.models import Avg, Case, DateTimeField, F, IntegerField, Value, When
+from django.http import Http404
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -17,7 +21,8 @@ from usuarios.authentication import TokenAuthentication
 from usuarios.permissions import IsAdminRole
 
 from . import servico
-from .models import AvaliacaoIFood, ConfiguracaoAvaliacoes
+from .ia_client import IAAvaliacaoError
+from .models import AvaliacaoIFood, ConfiguracaoAvaliacoes, RespostaAvaliacao
 from .serializers import AvaliacaoDetalheSerializer, AvaliacaoSerializer, ConfiguracaoAvaliacoesSerializer
 from .sincronizacao import sincronizar
 from .validacao import validar_texto
@@ -31,10 +36,15 @@ def modo_homologacao():
 
 
 def _resolver_empresa(request):
-    """`?empresa=<id>` > `empresa_ativa` do usuário > `Empresa.get_padrao()`."""
+    """`?empresa=<id>` > `empresa_ativa` do usuário > `Empresa.get_padrao()`. Não-admin só vê as suas."""
     param = request.query_params.get('empresa')
     if param and param != 'todas':
-        return get_object_or_404(Empresa, pk=param)
+        empresa = get_object_or_404(Empresa, pk=param)
+        if not IsAdminRole().has_permission(request, None):
+            vinculadas = list(request.user.empresas.all()) or [Empresa.get_padrao()]
+            if empresa not in vinculadas:
+                raise Http404
+        return empresa
     if getattr(request.user, 'empresa_ativa_id', None):
         return request.user.empresa_ativa
     return Empresa.get_padrao()
@@ -87,6 +97,13 @@ class AvaliacaoListView(CrmAuthMixin, APIView):
             limit = max(1, min(int(p.get('limit', 100)), 200))
         except ValueError:
             raise ValidationError({'limit': 'Número inválido.'})
+        # Fila primeiro (prazo mais curto no topo), depois o resto do mais novo para o mais antigo.
+        qs = qs.annotate(
+            grupo=Case(When(situacao__in=servico.SITUACOES_ABERTAS, then=Value(0)), default=Value(1),
+                       output_field=IntegerField()),
+            prazo_fila=Case(When(situacao__in=servico.SITUACOES_ABERTAS, then=F('prazo_resposta_em')),
+                            output_field=DateTimeField()),
+        ).order_by('grupo', 'prazo_fila', '-criada_em_ifood').prefetch_related('respostas')
         return Response(AvaliacaoSerializer(qs[:limit], many=True).data)
 
 
@@ -117,6 +134,80 @@ class ResponderView(CrmAuthMixin, APIView):
                   detalhes={'avaliacao': av.pk, 'review_id': av.review_id}, request=request)
         av.refresh_from_db()
         return Response(AvaliacaoDetalheSerializer(av).data)
+
+
+class AcaoAvaliacaoView(CrmAuthMixin, APIView):
+    """Base das ações da fila: resolve a avaliação da empresa e traduz os erros do serviço."""
+
+    def post(self, request, pk):
+        av = get_object_or_404(AvaliacaoIFood.objects.prefetch_related('respostas'), pk=pk,
+                               empresa=_resolver_empresa(request))
+        try:
+            self.executar(request, av)
+        except servico.ErroValidacao as exc:
+            return Response({'detail': ' '.join(exc.erros), 'erros': exc.erros}, status=status.HTTP_400_BAD_REQUEST)
+        except servico.EnvioNaoPermitido as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_409_CONFLICT)
+        except IAAvaliacaoError as exc:
+            logger.warning('IA falhou ao gerar sugestão da avaliação %s: %s', av.review_id, exc)
+            return Response({'detail': 'A IA não conseguiu gerar uma sugestão agora.'},
+                            status=status.HTTP_502_BAD_GATEWAY)
+        except servico.ErroIFood as exc:
+            return Response(
+                {'detail': 'O iFood recusou a resposta.', 'ifood_status': exc.status_code, 'ifood_corpo': exc.corpo},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        atualizada = AvaliacaoIFood.objects.prefetch_related('respostas').get(pk=av.pk)
+        return Response(AvaliacaoDetalheSerializer(atualizada).data)
+
+
+class AprovarView(AcaoAvaliacaoView):
+    """{texto?} — sem texto usa a sugestão atual."""
+
+    def executar(self, request, av):
+        if av.terminal:
+            raise servico.EnvioNaoPermitido(f'Esta avaliação já está "{av.get_situacao_display()}".')
+        atual = servico.sugestao_atual(av)
+        texto = request.data.get('texto') or (atual.texto if atual else '')
+        resposta_ia = atual if atual and atual.origem == 'ia' else None
+        servico.enviar_resposta(av, texto, origem='humano', autor=request.user, resposta_ia=resposta_ia)
+        registrar(request.user, LogAuditoria.ACAO_AVALIACAO_RESPOSTA_APROVADA,
+                  detalhes={'avaliacao': av.pk, 'review_id': av.review_id}, request=request)
+
+
+class RegerarView(AcaoAvaliacaoView):
+    def executar(self, request, av):
+        servico.regerar(av)
+
+
+class DescartarView(AcaoAvaliacaoView):
+    def executar(self, request, av):
+        servico.descartar(av)
+        registrar(request.user, LogAuditoria.ACAO_AVALIACAO_DESCARTADA,
+                  detalhes={'avaliacao': av.pk, 'review_id': av.review_id,
+                            'motivo': str(request.data.get('motivo', ''))[:300]}, request=request)
+
+
+class ResumoView(CrmAuthMixin, APIView):
+    def get(self, request):
+        empresa = _resolver_empresa(request)
+        cfg = ConfiguracaoAvaliacoes.get(empresa)
+        agora = timezone.now()
+        abertas = AvaliacaoIFood.objects.filter(
+            empresa=empresa, situacao__in=servico.SITUACOES_ABERTAS, prazo_resposta_em__gte=agora)
+        enviadas = RespostaAvaliacao.objects.filter(
+            avaliacao__empresa=empresa, status='enviada', enviado_em__gte=agora - timedelta(days=7))
+        media = AvaliacaoIFood.objects.filter(
+            empresa=empresa, criada_em_ifood__gte=agora - timedelta(days=30)).aggregate(m=Avg('nota'))['m']
+        return Response({
+            'na_fila': abertas.count(),
+            'vencendo_24h': abertas.filter(prazo_resposta_em__lte=agora + timedelta(hours=24)).count(),
+            'respondidas_7d': enviadas.count(),
+            'auto_7d': enviadas.filter(envio_automatico=True).count(),
+            'nota_media_30d': round(float(media), 1) if media is not None else None,
+            'ultima_sincronizacao_em': cfg.ultima_sincronizacao_em,
+            'ultimo_erro_sincronizacao': cfg.ultimo_erro_sincronizacao,
+        })
 
 
 class ValidarTextoView(CrmAuthMixin, APIView):
@@ -153,7 +244,6 @@ class AoVivoBase(CrmAuthMixin, APIView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         if not modo_homologacao():
-            from django.http import Http404
             raise Http404
 
     def _config(self, request):

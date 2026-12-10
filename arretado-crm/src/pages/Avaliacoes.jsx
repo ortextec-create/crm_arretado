@@ -10,7 +10,7 @@ const SITUACAO_COR = {
 }
 const PODE_RESPONDER = ['aguardando_ia', 'sugerida', 'revisar', 'falha']
 const SITUACOES = [
-  ['', 'Todas'], ['aguardando_ia', 'Aguardando resposta'], ['falha', 'Falha no envio'], ['respondida', 'Respondida'],
+  ['', 'Todas'], ['aguardando_ia', 'Aguardando IA'], ['sugerida', 'Sugerida'], ['revisar', 'Revisar'], ['falha', 'Falha no envio'], ['respondida', 'Respondida'],
   ['respondida_fora', 'Respondida fora do CRM'], ['sem_comentario', 'Sem comentário'], ['ignorada', 'Ignorada'], ['expirada', 'Expirada'],
 ]
 
@@ -130,7 +130,172 @@ function ModalDetalhe({ id, onClose }) {
   )
 }
 
-// ─── Aba: avaliações do CRM ────────────────────────────────────────────────
+// ─── Aba: fila de resposta ─────────────────────────────────────────────────
+
+const prazoTexto = (iso) => {
+  const h = Math.floor((new Date(iso) - Date.now()) / 3600000)
+  if (h < 0) return 'prazo vencido'
+  if (h < 1) return 'vence em menos de 1 h'
+  return h < 24 ? `vence em ${h} h` : `vence em ${Math.floor(h / 24)} d ${h % 24} h`
+}
+
+function CardFila({ av, onMudou, onToast }) {
+  const sug = av.sugestao
+  const [texto, setTexto] = useState(sug?.texto || '')
+  const [val, setVal] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [confirmar, setConfirmar] = useState('') // 'publicar' | 'descartar'
+
+  useEffect(() => { setTexto(sug?.texto || '') }, [sug?.texto])
+  useEffect(() => {
+    setVal(null); setConfirmar('')
+    if (!texto.trim()) return undefined
+    let atual = true
+    const t = setTimeout(() => {
+      avaliacoesApi.validarTexto(texto).then((r) => atual && setVal(r.data)).catch(() => {})
+    }, 400)
+    return () => { atual = false; clearTimeout(t) }
+  }, [texto])
+
+  const executar = async (nome, chamada, ok) => {
+    setBusy(nome)
+    try { await chamada(); onToast(ok); onMudou() }
+    catch (e) {
+      const d = e.response?.data
+      onToast(`${msgErro(e, 'Não foi possível concluir.')}${d?.ifood_status ? ` (iFood ${d.ifood_status})` : ''}`, 'error')
+      onMudou()
+    } finally { setBusy(''); setConfirmar('') }
+  }
+
+  const respostasQuest = (av.questionario || []).filter((q) => q.type !== 'TEXT' && q.answers?.some((a) => a.title))
+  const urgente = new Date(av.prazo_resposta_em) - Date.now() < 24 * 3600000
+
+  return (
+    <div className={styles.card}>
+      <div className={styles.cardHead}>
+        <span className={styles.estrelas}>{estrelas(av.nota)}</span>
+        <span className={`${styles.badge} ${urgente ? styles.st_critico : styles.st_neutro}`}>{prazoTexto(av.prazo_resposta_em)}</span>
+      </div>
+      <div className={styles.meta}>
+        <span>{av.cliente_primeiro_nome || 'Cliente'}</span>
+        <span>Pedido #{av.pedido_display_id}</span>
+        <span>{fmtData(av.criada_em_ifood)}</span>
+      </div>
+      <div className={styles.comentario}>{av.comentario}</div>
+      {respostasQuest.length > 0 && (
+        <details className={styles.meta}><summary>Questionário</summary>
+          {respostasQuest.map((q) => <div key={q.id}>{q.title || 'Marcado'}: {q.answers.map((a) => a.title).filter(Boolean).join(', ')}</div>)}
+        </details>
+      )}
+      {av.situacao === 'sugerida' && <span className={`${styles.badge} ${styles.st_ok} ${styles.etiqueta}`}>Sugerida pela IA</span>}
+      {av.situacao === 'revisar' && <span className={`${styles.badge} ${styles.st_alerta} ${styles.etiqueta}`}>Revisar: {sug?.motivo_ia || 'a IA não conseguiu sugerir'}</span>}
+      {av.situacao === 'falha' && <span className={`${styles.badge} ${styles.st_critico} ${styles.etiqueta}`}>O último envio falhou</span>}
+      <textarea className={styles.ta} value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Escreva a resposta pública…" />
+      <div className={`${styles.contador} ${val && !val.ok ? styles.contadorRuim : ''}`}>{val ? `${val.tamanho}/${val.limite}` : `${texto.length}/300`} caracteres</div>
+      {val && !val.ok && val.erros.map((m) => <p key={m} className={styles.erroLista}>{m}</p>)}
+      <div className={styles.acoes}>
+        {confirmar === 'publicar' ? (<>
+          <span className={styles.confirmacao}>Publicar no iFood? A resposta é pública.</span>
+          <Btn variant="ghost" size="sm" onClick={() => setConfirmar('')}>Voltar</Btn>
+          <Btn size="sm" icon="send" loading={busy === 'aprovar'} onClick={() => executar('aprovar', () => avaliacoesApi.aprovar(av.id, texto), 'Resposta publicada no iFood.')}>Sim, publicar</Btn>
+        </>) : confirmar === 'descartar' ? (<>
+          <span className={styles.confirmacao}>Deixar sem resposta? Não dá para desfazer.</span>
+          <Btn variant="ghost" size="sm" onClick={() => setConfirmar('')}>Voltar</Btn>
+          <Btn size="sm" loading={busy === 'descartar'} onClick={() => executar('descartar', () => avaliacoesApi.descartar(av.id, ''), 'Avaliação removida da fila.')}>Sim, não responder</Btn>
+        </>) : (<>
+          <Btn variant="ghost" size="sm" icon="x" disabled={!!busy} onClick={() => setConfirmar('descartar')}>Não responder</Btn>
+          <Btn variant="ghost" size="sm" icon="sparkles" loading={busy === 'regerar'} onClick={() => executar('regerar', () => avaliacoesApi.regerar(av.id), 'Nova sugestão gerada.')}>{sug ? 'Gerar outra' : 'Sugerir com IA'}</Btn>
+          <Btn size="sm" icon="send" disabled={!val?.ok || !!busy} onClick={() => setConfirmar('publicar')}>Aprovar e publicar</Btn>
+        </>)}
+      </div>
+    </div>
+  )
+}
+
+function AbaFila({ onToast, onMudou }) {
+  const [lista, setLista] = useState(null)
+  const load = useCallback(() => {
+    const params = new URLSearchParams()
+    ;['aguardando_ia', 'sugerida', 'revisar', 'falha'].forEach((s) => params.append('situacao', s))
+    avaliacoesApi.list(params).then((r) => setLista(r.data)).catch(() => setLista([]))
+  }, [])
+  useEffect(() => { load() }, [load])
+  const mudou = () => { load(); onMudou() }
+
+  return (
+    <div className={styles.body}>
+      {lista === null ? <Spinner /> : lista.length === 0
+        ? <Empty icon="star" message="Nenhuma avaliação esperando resposta." />
+        : <div className={styles.cards}>{lista.map((a) => <CardFila key={a.id} av={a} onMudou={mudou} onToast={onToast} />)}</div>}
+    </div>
+  )
+}
+
+// ─── Aba: configuração ─────────────────────────────────────────────────────
+
+const MODOS = [
+  ['desligado', 'Desligado', 'A IA não roda sozinha. Dá para responder e pedir sugestão pela fila.'],
+  ['sugestao', 'Sugestão', 'A IA prepara o texto e a equipe aprova antes de publicar.'],
+  ['auto_positivas', 'Automático para notas altas', 'Publica sozinha a partir da nota mínima. O resto espera aprovação.'],
+  ['automatico', 'Automático', 'Publica sozinha, exceto notas 1 e 2 e o que a IA mandar revisar.'],
+]
+const CAMPOS_CFG = ['sincronizacao_ativa', 'modo', 'nota_minima_auto', 'prazo_resposta_dias', 'alerta_horas_antes', 'instrucoes_tom', 'assinatura', 'ia_modelo']
+
+function AbaConfiguracao({ cfg, onSalvo, onToast }) {
+  const [f, setF] = useState(() => Object.fromEntries(CAMPOS_CFG.map((k) => [k, cfg[k]])))
+  const [ciente, setCiente] = useState(false)
+  const [salvando, setSalvando] = useState(false)
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
+  const automatico = ['auto_positivas', 'automatico'].includes(f.modo)
+  const precisaConfirmar = automatico && f.modo !== cfg.modo
+
+  const salvar = async () => {
+    setSalvando(true)
+    try { await avaliacoesApi.configuracao.update(f); onToast('Configuração salva.'); onSalvo() }
+    catch (e) { onToast(msgErro(e, 'Não foi possível salvar.'), 'error') }
+    finally { setSalvando(false) }
+  }
+
+  return (
+    <div className={styles.body}>
+      <div className={styles.secao}>
+        <h3>Funcionamento</h3>
+        <label className={styles.opcao}><input type="checkbox" checked={f.sincronizacao_ativa} onChange={set('sincronizacao_ativa')} /> <span>Buscar avaliações do iFood automaticamente</span></label>
+        {MODOS.map(([v, nome, desc]) => (
+          <label key={v} className={styles.opcao}>
+            <input type="radio" name="modo" value={v} checked={f.modo === v} onChange={(e) => { set('modo')(e); setCiente(false) }} />
+            <span><b>{nome}</b><br /><span className={styles.meta}>{desc}</span></span>
+          </label>
+        ))}
+        {automatico && (
+          <div className={styles.banner} style={{ margin: 0 }}>
+            <i className="ti ti-alert-triangle" />
+            <div>Respostas serão publicadas no iFood <b>sem revisão</b>.
+              {precisaConfirmar && <label className={styles.opcao}><input type="checkbox" checked={ciente} onChange={(e) => setCiente(e.target.checked)} /> <span>Entendi e quero ligar</span></label>}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className={styles.secao}>
+        <h3>Respostas</h3>
+        <Field label="Tom de voz"><textarea className={styles.ta} value={f.instrucoes_tom} onChange={set('instrucoes_tom')} placeholder="Como a loja fala com o cliente" /></Field>
+        <Field label="Assinatura (opcional, aceita {loja})"><Input value={f.assinatura} maxLength={60} onChange={set('assinatura')} /></Field>
+        <p className={styles.meta}>O que a IA pode afirmar sobre a loja vem do contexto da loja, na tela de Atendimento.</p>
+        <div className={styles.filtros}>
+          <label className={styles.filtro}>Nota mínima (automático para notas altas)<input className={styles.sel} type="number" min="3" max="5" step="0.5" value={f.nota_minima_auto} onChange={set('nota_minima_auto')} /></label>
+          <label className={styles.filtro}>Prazo para responder (dias)<input className={styles.sel} type="number" min="1" max="6" value={f.prazo_resposta_dias} onChange={set('prazo_resposta_dias')} /></label>
+          <label className={styles.filtro}>Alertar equipe (horas antes)<input className={styles.sel} type="number" min="1" value={f.alerta_horas_antes} onChange={set('alerta_horas_antes')} /></label>
+          <label className={styles.filtro}>Modelo de IA<input className={styles.sel} value={f.ia_modelo} onChange={set('ia_modelo')} /></label>
+        </div>
+      </div>
+      <div className={styles.acoes}>
+        <Btn icon="device-floppy" loading={salvando} disabled={precisaConfirmar && !ciente} onClick={salvar}>Salvar</Btn>
+      </div>
+    </div>
+  )
+}
+
+// ─── Aba: histórico ────────────────────────────────────────────────────────
 
 function AbaAvaliacoes({ homologacao, onToast }) {
   const [lista, setLista] = useState(null)
@@ -264,27 +429,38 @@ function AbaAoVivo() {
 
 export default function Avaliacoes() {
   const { empresaAtiva } = useAuth()
-  const [aba, setAba] = useState(0)
+  const [aba, setAba] = useState('fila')
   const [cfg, setCfg] = useState(null)
   const [toast, setToast] = useState(null)
   const [sync, setSync] = useState(false)
   const [versao, setVersao] = useState(0)
+  const [resumo, setResumo] = useState(null)
   const showToast = (msg, tipo = 'success') => setToast({ msg, tipo })
 
   const loadCfg = useCallback(() => {
     avaliacoesApi.configuracao.get().then((r) => setCfg(r.data)).catch(() => {})
   }, [])
-  useEffect(() => { setCfg(null); loadCfg() }, [empresaAtiva?.id, loadCfg])
+  const loadResumo = useCallback(() => {
+    avaliacoesApi.resumo().then((r) => setResumo(r.data)).catch(() => setResumo(null))
+  }, [])
+  useEffect(() => { setCfg(null); setResumo(null); loadCfg(); loadResumo() }, [empresaAtiva?.id, loadCfg, loadResumo])
 
   const sincronizar = async () => {
     setSync(true)
-    try { await avaliacoesApi.sincronizar(); showToast('Sincronização concluída.'); loadCfg(); setVersao((v) => v + 1) }
+    try { await avaliacoesApi.sincronizar(); showToast('Sincronização concluída.'); loadCfg(); loadResumo(); setVersao((v) => v + 1) }
     catch (e) { showToast(msgErro(e, 'Falha ao sincronizar.'), 'error'); loadCfg() }
     finally { setSync(false) }
   }
 
   const homologacao = !!cfg?.modo_homologacao
-  const abas = [['Avaliações', 'star'], ...(homologacao ? [['Ao vivo (iFood)', 'plug-connected']] : [])]
+  const abas = [
+    ['fila', 'Fila', 'inbox'], ['historico', 'Histórico', 'history'], ['config', 'Configuração', 'settings'],
+    ...(homologacao ? [['aovivo', 'Ao vivo (iFood)', 'plug-connected']] : []),
+  ]
+  const cards = resumo && [
+    ['Na fila', resumo.na_fila], ['Vencendo em 24 h', resumo.vencendo_24h],
+    ['Respondidas em 7 dias', resumo.respondidas_7d], ['Nota média em 30 dias', resumo.nota_media_30d ?? '—'],
+  ]
 
   return (
     <div className={styles.page}>
@@ -306,18 +482,23 @@ export default function Avaliacoes() {
       {cfg?.ultimo_erro_sincronizacao && (
         <div className={`${styles.banner} ${styles.bannerErro}`}><i className="ti ti-alert-triangle" />{cfg.ultimo_erro_sincronizacao}</div>
       )}
-      {abas.length > 1 && (
-        <div className={styles.tabBar}>
-          {abas.map(([l, ic], i) => (
-            <button key={l} className={`${styles.tab} ${aba === i ? styles.tabActive : ''}`} onClick={() => setAba(i)}>
-              <i className={`ti ti-${ic}`} /> {l}
-            </button>
-          ))}
+      {cards && (
+        <div className={styles.resumo}>
+          {cards.map(([l, v]) => <div key={l} className={styles.resumoCard}><span>{l}</span><b>{v}</b></div>)}
         </div>
       )}
+      <div className={styles.tabBar}>
+        {abas.map(([k, l, ic]) => (
+          <button key={k} className={`${styles.tab} ${aba === k ? styles.tabActive : ''}`} onClick={() => setAba(k)}>
+            <i className={`ti ti-${ic}`} /> {l}
+          </button>
+        ))}
+      </div>
       <div key={`${empresaAtiva?.id}-${aba}-${versao}`} style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-        {aba === 0 && cfg && <AbaAvaliacoes homologacao={homologacao} onToast={showToast} />}
-        {aba === 1 && <AbaAoVivo />}
+        {aba === 'fila' && cfg && <AbaFila onToast={showToast} onMudou={loadResumo} />}
+        {aba === 'historico' && cfg && <AbaAvaliacoes homologacao={homologacao} onToast={showToast} />}
+        {aba === 'config' && cfg && <AbaConfiguracao cfg={cfg} onSalvo={loadCfg} onToast={showToast} />}
+        {aba === 'aovivo' && <AbaAoVivo />}
       </div>
       {toast && <Toast message={toast.msg} type={toast.tipo} onClose={() => setToast(null)} />}
     </div>

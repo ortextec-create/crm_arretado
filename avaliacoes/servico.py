@@ -19,8 +19,10 @@ logger = logging.getLogger(__name__)
 
 MAX_POR_EXECUCAO = 30
 MAX_TENTATIVAS_IA = 2
+MAX_SUGESTOES_IA = 4  # a primeira + 3 "gerar outra"
 NOTA_NUNCA_AUTOMATICA = 2
 SITUACOES_NA_FILA = ('sugerida', 'revisar', 'falha')
+SITUACOES_ABERTAS = ('aguardando_ia',) + SITUACOES_NA_FILA
 # Segunda trava além do prompt: texto de IA que toca nisso vai para um humano.
 _TERMOS_SENSIVEIS = re.compile(
     r'reembols|estorn|cupo[mn]|desconto|brinde|gr[aá]tis|cortesia|compensa|whats|instagram|telefone|e-?mail',
@@ -225,3 +227,53 @@ def processar_empresa(cfg, *, dry_run=False, saida=lambda linha: None):
     if not dry_run:
         contagem['alertadas'] = alertar_prazo(cfg, agora)
     return contagem
+
+
+# ─── Ações humanas da fila ───────────────────────────────────────────────────
+
+
+def sugestao_atual(avaliacao):
+    """Texto mais recente ainda aproveitável (sugerido, ou que falhou no envio). Usa o prefetch de `respostas`."""
+    respostas = [r for r in avaliacao.respostas.all() if r.texto and r.status in ('sugerida', 'falha')]
+    return max(respostas, key=lambda r: (r.criado_em, r.pk), default=None)
+
+
+def _travar_aberta(pk):
+    av = AvaliacaoIFood.objects.select_for_update().get(pk=pk)
+    if av.situacao not in SITUACOES_ABERTAS:
+        raise EnvioNaoPermitido(f'Esta avaliação já está "{av.get_situacao_display()}".')
+    if av.prazo_resposta_em < timezone.now():
+        raise EnvioNaoPermitido('O prazo para responder esta avaliação já venceu.')
+    return av
+
+
+def regerar(avaliacao):
+    """Nova sugestão pedida por um humano. Nunca publica."""
+    cfg = ConfiguracaoAvaliacoes.get(avaliacao.empresa)
+    with transaction.atomic():
+        av = _travar_aberta(avaliacao.pk)
+        if av.respostas.filter(origem='ia').count() >= MAX_SUGESTOES_IA:
+            raise EnvioNaoPermitido('Limite de sugestões da IA atingido. Escreva a resposta.')
+
+    saida = consultar_ia(avaliacao, cfg)  # fora da transação: é HTTP
+
+    with transaction.atomic():
+        av = _travar_aberta(avaliacao.pk)
+        av.respostas.filter(status='sugerida').update(status='descartada')
+        RespostaAvaliacao.objects.create(
+            avaliacao=av, origem='ia', status='sugerida', texto=saida['texto'], acao_ia=saida['acao'],
+            motivo_ia=saida['motivo'], modelo=cfg.ia_modelo,
+        )
+        av.situacao = 'sugerida' if saida['acao'] == 'responder' else 'revisar'
+        av.save(update_fields=['situacao', 'atualizado_em'])
+
+
+def descartar(avaliacao):
+    """A equipe decidiu não responder."""
+    with transaction.atomic():
+        av = AvaliacaoIFood.objects.select_for_update().get(pk=avaliacao.pk)
+        if av.terminal:
+            raise EnvioNaoPermitido(f'Esta avaliação já está "{av.get_situacao_display()}".')
+        av.respostas.filter(status='sugerida').update(status='descartada')
+        av.situacao = 'ignorada'
+        av.save(update_fields=['situacao', 'atualizado_em'])

@@ -45,3 +45,10 @@
 .secao h3 { margin: 0; font-size: 14px; color: var(--texto); }
 .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 13px; }
 .kv dt { color: var(--texto-muted); } .kv dd { margin: 0; color: var(--texto); word-break: break-word; }
+
+.resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding: 14px 26px 0; flex-shrink: 0; }
+.resumoCard { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; color: var(--texto-muted); font-weight: 600; }
+.resumoCard b { font-size: 20px; color: var(--texto); }
+.etiqueta { align-self: flex-start; white-space: normal; }
+.confirmacao { font-size: 12.5px; color: var(--texto-sec); align-self: center; margin-right: auto; }
+.opcao { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--texto); cursor: pointer; }

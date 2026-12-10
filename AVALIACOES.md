@@ -169,6 +169,10 @@ Onde esta spec diz `ANTHROPIC_API_KEY`, ler `API_IA`. O modelo padrão passa a s
   teto) com `output_config.format` (JSON estruturado); envio automático só do que foi gerado na própria execução
   (trocar de modo não publica a fila antiga); texto de IA que cita compensação ou contato externo vai para `revisar`;
   o alerta de prazo só é marcado como enviado se algum WhatsApp saiu. A sugestão é gravada sem a assinatura.
+- **Fases 3 e 4 implementadas** (sem deploy). Diferenças: a fila e o "gerar outra" incluem `aguardando_ia` (com o modo
+  desligado a equipe ainda responde e pede sugestão); o número do pedido não é link (`IFood.jsx` não consome
+  `openPedidoId`); o Histórico segue em cards, com o detalhe num modal; não-admin só consulta as próprias empresas.
+  Falta o teste manual com avaliação real.
 
 ---
 

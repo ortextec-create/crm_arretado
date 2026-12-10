@@ -46,6 +46,9 @@ export const ACAO_LABEL = {
   avaliacao_resposta_aprovada: 'Resposta de avaliação aprovada',
   avaliacao_resposta_manual: 'Resposta de avaliação escrita pela equipe',
   avaliacao_descartada: 'Avaliação marcada para não responder',
+  avaliacao_resposta_aprovada: 'Resposta de avaliação aprovada',
+  avaliacao_resposta_manual: 'Resposta de avaliação escrita pela equipe',
+  avaliacao_descartada: 'Avaliação marcada para não responder',
 }
 
 export const ACAO_COR = {
@@ -89,6 +92,9 @@ export const ACAO_COR = {
   adiamento_prorrogado: 'var(--caramelo)',
   adiamento_encerrado: '#ef4444',
   config_avaliacoes_alterada: 'var(--caramelo)',
+  avaliacao_resposta_aprovada: 'var(--verde)',
+  avaliacao_resposta_manual: 'var(--verde)',
+  avaliacao_descartada: 'var(--warning)',
   avaliacao_resposta_aprovada: 'var(--verde)',
   avaliacao_resposta_manual: 'var(--verde)',
   avaliacao_descartada: '#ef4444',

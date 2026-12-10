@@ -554,6 +554,10 @@ export const avaliacoesApi = {
   detalhe:     (id)          => api.get(`/avaliacoes/avaliacoes/${id}/`),
   responder:   (id, texto)   => api.post(`/avaliacoes/avaliacoes/${id}/responder/`, { texto }),
   validarTexto:(texto)       => api.post('/avaliacoes/validar-texto/', { texto }),
+  aprovar:     (id, texto)   => api.post(`/avaliacoes/avaliacoes/${id}/aprovar/`, { texto }),
+  regerar:     (id)          => api.post(`/avaliacoes/avaliacoes/${id}/regerar/`),
+  descartar:   (id, motivo)  => api.post(`/avaliacoes/avaliacoes/${id}/descartar/`, { motivo }),
+  resumo:      ()            => api.get('/avaliacoes/resumo/'),
   sincronizar: ()            => api.post('/avaliacoes/sincronizar/'),
   // Só existem na instância isolada de homologação (404 em produção)
   aoVivo: {
