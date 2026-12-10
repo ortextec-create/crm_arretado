@@ -917,10 +917,10 @@ vem de `ConfiguracaoAtendimento`.
 | `chatToggleButton` | `[data-test-id="CONSUMER_CHAT_REBORN_HEADER_ENTRY_POINT"]` | ✅ 20/out. O `aria-label` dele **muda**: "Conversas com clientes" sem pendências, "Você tem N mensagens não lidas" com pendências; não usar o aria-label como seletor |
 | `closeChatButton` | `span.ifdl-icon-close` | ✅ 20/out (3 ocorrências com detalhes abertos: usar a visível mais próxima do painel) |
 | `closeConversationButton` | `[data-testid="close-icon"]` | ✅ 20/out |
-| `orderDetailsChatButton` | `[data-test-id="CONSUMER_CHAT_REBORN_MESSAGING_ORDER_DETAILS_ENTRY_POINT"]` | ✅ 20/out. Abre a conversa existente ou cria uma |
+| `orderDetailsChatButton` | `[data-test-id="ORDER_DISPLAY_CONSUMER_CHAT_ENTRY_POINT"] button` | ✅ 10/dez (tela nova do pedido). O de 20/out (`CONSUMER_CHAT_REBORN_MESSAGING_ORDER_DETAILS_ENTRY_POINT`) fica como fallback |
 | `conversationPane` | `[data-testid="customer-conversation-pane"]` | ✅ 20/out |
 | `messageInput` | `textarea[aria-label="Campo de mensagem"]` | ✅ 20/out |
-| `sendButton` | `button[aria-label="Enviar mensagem"]` | ✅ 20/out |
+| `sendButton` | `button[aria-label="Enviar mensagem"]:not([data-test-id="ORDER_DISPLAY_CONSUMER_CHAT_ENTRY_POINT"] button)` | ✅ 10/dez. O `:not()` é obrigatório: o botão que abre o chat nos detalhes tem o mesmo `aria-label` |
 | Cabeçalho da conversa | `[aria-label^="#"]` subindo a partir de `messageInput` (ex.: `"#3814 Orlando Saboia"`) | ✅ 20/out. Base da trava de conversa errada |
 | Título do painel | texto `Conversas` num `h1` dentro de `.sendbird-channel-list` | ✅ 20/out |
 | `conversationListScroll` | `[style*="overflow: auto"]` | ✅ 20/out, **só com o painel aberto** |
@@ -928,6 +928,12 @@ vem de `ConfiguracaoAtendimento`.
 | `orderCard` | `[data-testid="card"]` | ✅ existe; ⏳ **formato do número no card não confirmado** (o card não mostra `#NNNN` como texto-folha) |
 | Não lidas (total) | `aria-label` do `chatToggleButton` casando `/(\d+) mensage(m|ns) não lida/` | ✅ 20/out (Fase 5) |
 | Não lida por conversa | Estrutura + texto (ver abaixo), **nunca classe** | ✅ 01/nov (diagnóstico 1.0.5, Gestor real, #6733, antes/depois de abrir) |
+
+**Tela nova do pedido (10/dez/2026, Web 9.356.1 / Expedição 5.0.8):** o iFood trocou o botão de chat dos
+detalhes e todo envio passou a falhar com `rota_nao_abriu`. Consertado só pela configuração remota
+(`ConfiguracaoExtensao.seletores`); o `selectors.js` embutido ainda tem os seletores antigos. A extensão só
+relê a configuração entre ciclos, então com fila acumulada é preciso reiniciar o Chromium do `gestor-bot`.
+O caminho alternativo pela lista de conversas também falhou nesse dia (título do painel não apareceu): pendente.
 
 **Marcador de não lida por conversa (diagnóstico 1.0.5, 01/nov/2026, Gestor real, #6733):**
 - O item da lista (ancestral `position:absolute` do `h2` "#NNNN") tem 3 colunas: avatar (`img`), centro
