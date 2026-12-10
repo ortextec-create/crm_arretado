@@ -274,3 +274,165 @@ class EndpointTests(Base):
         self.assertEqual(r.data['status_http'], 400)
         self.assertIn('exceed 50', r.data['resposta']['errorMessage'])
         self.assertEqual(r.data['requisicao']['params'], {'pageSize': '100'})
+
+
+# ─── IA e motor ──────────────────────────────────────────────────────────────
+
+from django.test import override_settings  # noqa: E402
+
+from atendimento.models import TelefoneAlertaAtendimento  # noqa: E402
+
+from . import ia_client  # noqa: E402
+from .models import RespostaAvaliacao  # noqa: E402
+from .prompt import montar_prompt  # noqa: E402
+
+SAIDA_OK = {'acao': 'responder', 'texto': 'Obrigado pelo carinho, Maria!', 'motivo': 'elogio'}
+
+
+def resp_http(corpo, status=200):
+    r = mock.Mock(status_code=status, text='erro')
+    r.json.return_value = corpo
+    return r
+
+
+@override_settings(API_IA='chave')
+class IAClientTests(TestCase):
+    def _gerar(self, resposta):
+        with mock.patch('avaliacoes.ia_client.requests.post', return_value=resposta):
+            return ia_client.gerar('s', 'u', modelo='m', timeout=1)
+
+    def test_le_so_os_blocos_de_texto(self):
+        corpo = {'stop_reason': 'end_turn', 'content': [
+            {'type': 'thinking', 'thinking': ''},
+            {'type': 'text', 'text': '{"acao":"responder","texto":"oi","motivo":"m"}'}]}
+        self.assertEqual(self._gerar(resp_http(corpo))['texto'], 'oi')
+
+    def test_falhas_viram_erro_proprio(self):
+        ruins = [
+            resp_http({}, status=500),
+            resp_http({'stop_reason': 'max_tokens', 'content': []}),
+            resp_http({'stop_reason': 'refusal', 'content': []}),
+            resp_http({'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'não é json'}]}),
+        ]
+        for r in ruins:
+            with self.assertRaises(ia_client.IAAvaliacaoError):
+                self._gerar(r)
+
+    @override_settings(API_IA='')
+    def test_sem_chave(self):
+        with self.assertRaises(ia_client.IAAvaliacaoError):
+            ia_client.gerar('s', 'u', modelo='m', timeout=1)
+
+
+class MotorBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.cfg = ConfiguracaoAvaliacoes.get(self.empresa)
+        self.cfg.modo = 'sugestao'
+        self.cfg.save()
+        self.ifood = mock.patch('avaliacoes.servico.IFoodClient').start()
+        self.ia = mock.patch('avaliacoes.servico.ia_client.gerar', return_value=dict(SAIDA_OK)).start()
+        self.whats = mock.patch('avaliacoes.servico.notificar', return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def criar(self, rid='r1', **kw):
+        sincronizar_config(self.config, cliente=ClienteFalso([item(rid, **kw)]))
+        return AvaliacaoIFood.objects.get(review_id=rid)
+
+    def rodar(self, **kw):
+        r = servico.processar_empresa(self.cfg, **kw)
+        return r
+
+
+class MotorTests(MotorBase):
+    def test_sugestao_nao_publica(self):
+        av = self.criar()
+        self.assertEqual(self.rodar()['geradas'], 1)
+        av.refresh_from_db()
+        self.assertEqual(av.situacao, 'sugerida')
+        self.ifood.return_value.responder_avaliacao.assert_not_called()
+
+    def test_automatico_publica_reaproveitando_a_sugestao_com_assinatura(self):
+        self.cfg.modo, self.cfg.assinatura = 'automatico', 'Equipe {loja}'
+        self.cfg.save()
+        av = self.criar()
+        self.rodar()
+        r = av.respostas.get()
+        self.assertEqual((r.status, r.origem, r.envio_automatico), ('enviada', 'ia', True))
+        self.assertEqual(r.texto, f'{SAIDA_OK["texto"]} Equipe {self.empresa.nome}')
+
+    def test_trocar_de_modo_nao_publica_a_fila_antiga(self):
+        self.criar()
+        self.rodar()
+        self.cfg.modo = 'automatico'
+        self.rodar()
+        self.ifood.return_value.responder_avaliacao.assert_not_called()
+
+    def test_pode_enviar_sozinho(self):
+        resposta = RespostaAvaliacao(acao_ia='responder')
+        casos = [('sugestao', 5, False), ('auto_positivas', 4, True), ('auto_positivas', 3, False),
+                 ('automatico', 3, True), ('automatico', 2, False), ('desligado', 5, False)]
+        for modo, nota, esperado in casos:
+            self.cfg.modo = modo
+            self.assertEqual(servico.pode_enviar_sozinho(AvaliacaoIFood(nota=nota), resposta, self.cfg), esperado,
+                             (modo, nota))
+        self.assertFalse(servico.pode_enviar_sozinho(AvaliacaoIFood(nota=5), RespostaAvaliacao(acao_ia='revisar'),
+                                                     self.cfg))
+
+    def test_compensacao_vai_para_revisao_mesmo_em_automatico(self):
+        self.cfg.modo = 'automatico'
+        self.ia.return_value = {'acao': 'responder', 'texto': 'Vamos mandar um cupom para você!', 'motivo': ''}
+        av = self.criar()
+        self.rodar()
+        av.refresh_from_db()
+        self.assertEqual(av.situacao, 'revisar')
+        self.ifood.return_value.responder_avaliacao.assert_not_called()
+
+    def test_duas_falhas_viram_revisar(self):
+        self.ia.side_effect = ia_client.IAAvaliacaoError('timeout')
+        av = self.criar()
+        self.rodar()
+        av.refresh_from_db()
+        self.assertEqual((av.situacao, av.tentativas_ia), ('aguardando_ia', 1))
+        self.rodar()
+        av.refresh_from_db()
+        self.assertEqual((av.situacao, av.tentativas_ia), ('revisar', 2))
+
+    def test_texto_invalido_conta_como_falha(self):
+        self.ia.return_value = {'acao': 'responder', 'texto': 'oi', 'motivo': ''}
+        av = self.criar()
+        self.rodar()
+        av.refresh_from_db()
+        self.assertEqual(av.tentativas_ia, 1)
+        self.assertFalse(av.respostas.exists())
+
+    def test_expira(self):
+        av = self.criar(dias=6)
+        self.assertEqual(self.rodar()['expiradas'], 1)
+        av.refresh_from_db()
+        self.assertEqual(av.situacao, 'expirada')
+        self.ia.assert_not_called()
+
+    def test_alerta_sai_uma_vez_e_agrupado(self):
+        TelefoneAlertaAtendimento.objects.create(numero='86999999999')
+        self.criar('a', dias=4.5)
+        self.criar('b', dias=4.5)
+        self.assertEqual(self.rodar()['alertadas'], 2)
+        self.assertEqual(self.rodar()['alertadas'], 0)
+        self.whats.assert_called_once()
+
+    def test_dry_run_nao_grava_nem_envia(self):
+        self.cfg.modo = 'automatico'
+        av = self.criar()
+        linhas = []
+        self.rodar(dry_run=True, saida=linhas.append)
+        av.refresh_from_db()
+        self.assertEqual(av.situacao, 'aguardando_ia')
+        self.assertFalse(RespostaAvaliacao.objects.exists())
+        self.assertEqual(len(linhas), 1)
+        self.ifood.return_value.responder_avaliacao.assert_not_called()
+
+    def test_prompt_so_leva_o_primeiro_nome(self):
+        system, usuario = montar_prompt(self.criar(), self.cfg)
+        self.assertIn('Maria', usuario)
+        self.assertNotIn('Souza', system + usuario)

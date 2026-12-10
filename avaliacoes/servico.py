@@ -1,15 +1,31 @@
-"""Envio de resposta ao iFood — ÚNICO caminho de envio (ver AVALIACOES.md)."""
+"""Motor das respostas (ver AVALIACOES.md). `enviar_resposta()` é o ÚNICO caminho de envio ao iFood."""
 import logging
+import re
+from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
 
+from atendimento.models import TelefoneAlertaAtendimento
 from ifood.ifood_client import IFoodAPIError, IFoodClient
+from notificacoes.servico import notificar
 
-from .models import AvaliacaoIFood, ConfiguracaoAvaliacoes, RespostaAvaliacao
+from . import ia_client
+from .models import SITUACOES_TERMINAIS, AvaliacaoIFood, ConfiguracaoAvaliacoes, RespostaAvaliacao
+from .prompt import montar_prompt
 from .validacao import validar_texto
 
 logger = logging.getLogger(__name__)
+
+MAX_POR_EXECUCAO = 30
+MAX_TENTATIVAS_IA = 2
+NOTA_NUNCA_AUTOMATICA = 2
+SITUACOES_NA_FILA = ('sugerida', 'revisar', 'falha')
+# Segunda trava além do prompt: texto de IA que toca nisso vai para um humano.
+_TERMOS_SENSIVEIS = re.compile(
+    r'reembols|estorn|cupo[mn]|desconto|brinde|gr[aá]tis|cortesia|compensa|whats|instagram|telefone|e-?mail',
+    re.IGNORECASE,
+)
 
 
 class EnvioNaoPermitido(Exception):
@@ -55,11 +71,14 @@ def enviar_resposta(avaliacao, texto, *, origem='humano', autor=None, resposta_i
             if av.respostas.filter(status='enviada').exists():
                 raise EnvioNaoPermitido('Esta avaliação já tem uma resposta enviada.')
 
-        resposta = RespostaAvaliacao.objects.create(
-            avaliacao=av, origem=origem, texto=texto_final, status='sugerida', autor=autor,
-            autor_nome=autor.name if autor else '', envio_automatico=autor is None and origem == 'ia',
-            modelo=(resposta_ia.modelo if resposta_ia else ''),
-        )
+        if resposta_ia and resposta_ia.status == 'sugerida' and resposta_ia.texto == _limpar(texto):
+            resposta = resposta_ia  # texto igual ao sugerido: reaproveita o registro da IA
+            resposta.texto = texto_final
+        else:
+            resposta = RespostaAvaliacao(avaliacao=av, origem=origem, texto=texto_final, status='sugerida')
+        resposta.autor, resposta.autor_nome = autor, autor.name if autor else ''
+        resposta.envio_automatico = autor is None and resposta.origem == 'ia'
+        resposta.save()
         try:
             IFoodClient(av.configuracao_ifood).responder_avaliacao(av.review_id, texto_final)
         except IFoodAPIError as exc:
@@ -86,3 +105,123 @@ def enviar_resposta(avaliacao, texto, *, origem='humano', autor=None, resposta_i
     if erro_ifood:
         raise erro_ifood
     return resposta
+
+
+# ─── Motor (cron `responder_avaliacoes`) ─────────────────────────────────────
+
+
+def _limpar(texto):
+    return re.sub(r'\s+', ' ', (texto or '').strip())
+
+
+def consultar_ia(avaliacao, cfg):
+    """
+    Chama a IA e valida. Não grava nada. Devolve {'acao', 'texto', 'motivo'}.
+    Levanta IAAvaliacaoError (falha da IA) ou ErroValidacao (texto de "responder" fora das regras).
+    """
+    system, usuario = montar_prompt(avaliacao, cfg)
+    saida = ia_client.gerar(system, usuario, modelo=cfg.ia_modelo, timeout=cfg.ia_timeout_segundos)
+    saida['texto'] = _limpar(saida['texto'])
+    _, erros = validar_texto(saida['texto'], cfg.assinatura, avaliacao.empresa.nome)
+    if erros:
+        if saida['acao'] == 'responder':
+            raise ErroValidacao(erros)
+        saida['texto'] = ''
+    if saida['acao'] == 'responder' and _TERMOS_SENSIVEIS.search(saida['texto']):
+        saida['acao'], saida['motivo'] = 'revisar', 'O texto cita compensação ou contato externo.'
+    return saida
+
+
+def gerar_sugestao(avaliacao, cfg):
+    """Gera e grava a sugestão de uma avaliação `aguardando_ia`. Devolve a RespostaAvaliacao ou None."""
+    try:
+        saida, falha = consultar_ia(avaliacao, cfg), ''
+    except (ia_client.IAAvaliacaoError, ErroValidacao) as exc:
+        saida, falha = None, str(exc)
+        logger.warning('IA falhou na avaliação %s: %s', avaliacao.review_id, falha)
+
+    with transaction.atomic():
+        av = AvaliacaoIFood.objects.select_for_update().get(pk=avaliacao.pk)
+        if av.situacao != 'aguardando_ia':  # mudou enquanto a IA respondia
+            return None
+        if falha:
+            av.tentativas_ia += 1
+            if av.tentativas_ia >= MAX_TENTATIVAS_IA:
+                av.situacao = 'revisar'
+            av.save(update_fields=['tentativas_ia', 'situacao', 'atualizado_em'])
+            return None
+        resposta = RespostaAvaliacao.objects.create(
+            avaliacao=av, origem='ia', status='sugerida', texto=saida['texto'], acao_ia=saida['acao'],
+            motivo_ia=saida['motivo'], modelo=cfg.ia_modelo,
+        )
+        av.situacao = 'sugerida' if saida['acao'] == 'responder' else 'revisar'
+        av.save(update_fields=['situacao', 'atualizado_em'])
+    return resposta
+
+
+def pode_enviar_sozinho(avaliacao, resposta, cfg):
+    if resposta.acao_ia != 'responder' or avaliacao.nota <= NOTA_NUNCA_AUTOMATICA:
+        return False
+    if cfg.modo == 'automatico':
+        return True
+    return cfg.modo == 'auto_positivas' and avaliacao.nota >= cfg.nota_minima_auto
+
+
+def expirar(empresa, agora):
+    return (AvaliacaoIFood.objects.filter(empresa=empresa, prazo_resposta_em__lt=agora)
+            .exclude(situacao__in=SITUACOES_TERMINAIS)
+            .update(situacao='expirada', atualizado_em=agora))
+
+
+def alertar_prazo(cfg, agora):
+    """Um WhatsApp agrupado por empresa para a equipe. Só marca como avisada se algum envio saiu."""
+    ids = list(AvaliacaoIFood.objects.filter(
+        empresa=cfg.empresa, situacao__in=SITUACOES_NA_FILA, alerta_prazo_enviado_em__isnull=True,
+        prazo_resposta_em__gte=agora, prazo_resposta_em__lte=agora + timedelta(hours=cfg.alerta_horas_antes),
+    ).values_list('pk', flat=True))
+    if not ids:
+        return 0
+    mensagem = (f'{cfg.empresa.nome}: {len(ids)} avaliação(ões) do iFood vencem em até '
+                f'{cfg.alerta_horas_antes} h sem resposta.')
+    enviados = [notificar(t.numero, mensagem, tipo='alerta_avaliacao')
+                for t in TelefoneAlertaAtendimento.objects.filter(ativo=True)]
+    if not any(enviados):
+        return 0
+    AvaliacaoIFood.objects.filter(pk__in=ids).update(alerta_prazo_enviado_em=agora)
+    return len(ids)
+
+
+def processar_empresa(cfg, *, dry_run=False, saida=lambda linha: None):
+    """Expira, gera, envia (quando o modo permite) e alerta. Em `dry_run` só chama a IA e imprime."""
+    agora = timezone.now()
+    contagem = {'expiradas': 0, 'geradas': 0, 'enviadas': 0, 'falhas': 0, 'alertadas': 0}
+    if not dry_run:
+        contagem['expiradas'] = expirar(cfg.empresa, agora)
+
+    pendentes = (AvaliacaoIFood.objects
+                 .filter(empresa=cfg.empresa, situacao='aguardando_ia', prazo_resposta_em__gte=agora)
+                 .select_related('empresa', 'pedido', 'configuracao_ifood')
+                 .order_by('criada_em_ifood')[:MAX_POR_EXECUCAO])
+    for av in pendentes:
+        try:
+            if dry_run:
+                r = consultar_ia(av, cfg)
+                saida(f'[{av.nota}] {av.comentario}\n  -> {r["acao"]}: {r["texto"]} ({r["motivo"]})')
+                contagem['geradas'] += 1
+                continue
+            resposta = gerar_sugestao(av, cfg)
+            if not resposta:
+                contagem['falhas'] += 1
+                continue
+            contagem['geradas'] += 1
+            # Só envia o que foi gerado agora: trocar de modo nunca publica a fila antiga de uma vez.
+            if pode_enviar_sozinho(av, resposta, cfg):
+                enviar_resposta(av, resposta.texto, origem='ia', resposta_ia=resposta)
+                contagem['enviadas'] += 1
+        except Exception:  # noqa: BLE001 — uma avaliação ruim não para as demais
+            logger.exception('Falha ao processar a avaliação %s', av.review_id)
+            contagem['falhas'] += 1
+
+    if not dry_run:
+        contagem['alertadas'] = alertar_prazo(cfg, agora)
+    return contagem

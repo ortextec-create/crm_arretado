@@ -160,6 +160,16 @@ mapeamento a partir do payload sai daqui.
 **Chave de IA:** a variável no `.env` é `API_IA` (`settings.API_IA`), validada contra a API em 07/dez/2026.
 Onde esta spec diz `ANTHROPIC_API_KEY`, ler `API_IA`. O modelo padrão passa a ser `claude-haiku-5-5`.
 
+### Homologação e Fase 2 (10/dez/2026)
+
+- **App homologado no módulo Review** (e-mail do iFood recebido em 10/dez). Próximo passo indicado por eles: pedir
+  acesso ao parceiro. Até lá, Arretado Doces e Mangaio seguem `403` (conferido em 10/dez).
+- Conferir no Portal qual app recebeu o Review: o de produção (`ConfiguracaoIFood.client_id`) é diferente do de teste.
+- **Fase 2 implementada.** Diferenças em relação ao texto abaixo: `max_tokens` 2000 (o raciocínio do modelo conta no
+  teto) com `output_config.format` (JSON estruturado); envio automático só do que foi gerado na própria execução
+  (trocar de modo não publica a fila antiga); texto de IA que cita compensação ou contato externo vai para `revisar`;
+  o alerta de prazo só é marcado como enviado se algum WhatsApp saiu. A sugestão é gravada sem a assinatura.
+
 ---
 
 ## Models (`avaliacoes/models.py`)
