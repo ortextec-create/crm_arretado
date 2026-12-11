@@ -174,6 +174,13 @@ Onde esta spec diz `ANTHROPIC_API_KEY`, ler `API_IA`. O modelo padrão passa a s
   `openPedidoId`); o Histórico segue em cards, com o detalhe num modal; não-admin só consulta as próprias empresas.
   Falta o teste manual com avaliação real.
 
+### Acesso à loja real (11/dez/2026)
+
+- **Arretado Doces liberada** (leitura OK); Mangaio ainda `403`.
+- Payload real igual ao da loja de teste. Em 90 dias: 1.343 avaliações, 224 com comentário, todas ligadas a um
+  `PedidoIFood`. Status vistos: `PUBLISHED`, `NOT_REPLIED`, `REPLIED`, `DISCARDED`.
+- Há comentários `PUBLISHED` sem resposta (60): não são respondíveis, ficam `respondida_fora` pela regra atual.
+
 ---
 
 ## Models (`avaliacoes/models.py`)
