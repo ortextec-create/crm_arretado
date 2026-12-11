@@ -7,12 +7,28 @@ corresponde a uma tag `vX.Y.Z` criada no checklist de deploy.
 
 ## [Não lançado]
 
+## [v1.8.0] - 2026-12-11
+
 ### Adicionado
+- **Atendimento iFood pelo chat** (`ATENDIMENTO_IFOOD.md`): novo app `atendimento/` e extensão de Chrome
+  que envia mensagens por status e por atraso no chat do pedido (cron `verificar_atrasos_ifood`), tela
+  Atendimento, chat no detalhe do pedido e badge de atraso. Nova tentativa automática para falhas antes do
+  envio. Pedido iFood deixa de enviar WhatsApp.
+- **Leitura das mensagens do cliente** (Fase 5A, sem IA): aba Conversas, desligada por padrão.
+- **Avaliações do iFood** (`AVALIACOES.md`): novo app `avaliacoes/` com sincronização pela API de Reviews,
+  sugestão de resposta com IA, fila de aprovação e tela própria. Nasce desligado.
 - **Alerta de extensão do chat iFood offline** (`verificar_extensao`, cron */5): avisa a equipe por WhatsApp
   (`TelefoneAlertaAtendimento`) quando a extensão fica > 10 min sem heartbeat com trabalho pendente; avisa
   também quando volta. Migrations `atendimento/0004`, `notificacoes/0013`.
 - **Alerta de fila do chat parada** (no `verificar_extensao`): pendente mais antiga > 10 min ou falhas sem nenhum envio, mesmo com a extensão online. Migration `atendimento/0005`.
 - **`infra/gestor-bot/`** versionado, com watchdog do Chromium (porta de depuração em loopback) e `HEALTHCHECK`.
+- **Extensão e `gestor-bot` autônomos**: reinício do Chromium quando a fila para ou a extensão fica offline,
+  recarga periódica da aba e fechamento de modais informativos do Gestor.
+
+### Corrigido
+- Modal de detalhe do Evento quebrava ao abrir (variável usada antes de declarada).
+- `gestor-bot` sendo encerrado por falta de memória.
+- Extensão ajustada à tela nova do Gestor de Pedidos (1.0.9).
 
 ## [v1.7.0] - 2026-10-14
 
