@@ -174,6 +174,12 @@ Onde esta spec diz `ANTHROPIC_API_KEY`, ler `API_IA`. O modelo padrão passa a s
   `openPedidoId`); o Histórico segue em cards, com o detalhe num modal; não-admin só consulta as próprias empresas.
   Falta o teste manual com avaliação real.
 
+### Automação em produção (28/dez/2026)
+
+- Sincronização manual testada em prod (inclusive sugestões de IA). Crons instalados: `sincronizar_avaliacoes` */30
+  e `responder_avaliacoes` */5, log em `/var/log/arretado/avaliacoes.log`. Arretado Doces com
+  `sincronizacao_ativa=True` e `modo='sugestao'` (nada é enviado sem aprovação). Mudar para `auto` é decisão do usuário.
+
 ### Acesso à loja real (11/dez/2026)
 
 - **Arretado Doces liberada** (leitura OK); Mangaio ainda `403`.

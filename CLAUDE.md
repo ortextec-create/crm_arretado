@@ -199,6 +199,13 @@ arretado/                        ← raiz Django
 │                                    extensão na VPS, sem PC na loja. supervisord (autorestart) + `watchdog-chromium.sh`
 │                                    (mata Chromium sem resposta na porta 9222) + HEALTHCHECK — ver README da pasta
 ├── arretado-ifood-chat-poc/      ← POC v0.2 da extensão, só referência histórica (calibração da Fase 0)
+├── avaliacoes/                   ← Avaliações iFood — sincroniza reviews pela API oficial, sugere resposta com IA
+│   │                               (`API_IA` no `.env`), fila de aprovação na tela Avaliações (spec em `AVALIACOES.md`).
+│   │                               `ConfiguracaoAvaliacoes` por empresa: `sincronizacao_ativa` e `modo` (desligado/
+│   │                               sugestao/auto) nunca ligados por migration/seed. Envio só por `servico.py::enviar_resposta()`
+│   ├── sincronizacao.py          ← `sincronizar()` — upsert por `review_id`, últimos 8 dias · botão "Sincronizar agora" (admin)
+│   └── management/commands/      ← sincronizar_avaliacoes (cron */30) · responder_avaliacoes (cron */5, gera sugestão/envia
+│                                    conforme `modo`) · crons ativos em prod desde 28/dez/2026, modo `sugestao`
 ├── usuarios/                    ← gestão de usuários + RBAC + autenticação real por token +
 │   │                               vínculo multi-empresa (ver MULTIEMPRESA.md)
 │   ├── models.py                ← Usuario (auth_token, gerar_token(), `empresas` M2M →
@@ -617,6 +624,7 @@ arretado-crm/                    ← raiz React
 | Brindes e Permutas | Campo `natureza` por item, 5 de 5 fases (ver `BRINDES_PERMUTAS.md`) | ✅ Concluída (v1.5.1) |
 | Remarcação e Adiamento de Eventos | Remarcar, adiar sem data, retomar, encerrar com acerto, aditivo de data, alertas (ver `ADIAMENTO.md`) | ✅ Deployado 14/out/2026 (v1.7.0) — falta só revisão jurídica da cláusula de adiamento |
 | Atendimento iFood (chat) | Mensagens por status/atraso no chat do pedido via extensão de Chrome, 6 fases (ver `ATENDIMENTO_IFOOD.md`) | 🔄 Fase 5A (leitura das mensagens do cliente, sem IA) implementada em 01/nov (ext. 1.0.6, `ConversaChat`, aba Conversas; `leitura_chat_ativa` nasce desligada; **não deployada**). Fases 0-4 concluídas (cron `verificar_atrasos_ifood` ativo no crontab); Fase 2 (`extensao-ifood-chat/`, v1.0.2) aceita em 20/out; 5 (IA) e 6 pendentes. `chat_ativo` nasce desligado (estado em prod não conferido). Extensão roda no container `gestor-bot` (`infra/gestor-bot/`) com watchdog + alerta `verificar_extensao` (28/out) |
+| Avaliações iFood | Sincronização + resposta sugerida por IA + fila de aprovação (ver `AVALIACOES.md`) | ✅ Em prod: sincronização testada manualmente e crons automáticos ativos desde 28/dez/2026 (Arretado Doces, `modo=sugestao` — nada é enviado sem aprovação humana). Mangaio ainda `403` na API |
 | Cobrança de Eventos | Régua automática de WhatsApp + ligações da equipe, 7 de 7 fases (ver `COBRANCA.md`) | ✅ Deployada e ativa em prod (`ativo_desde` 09/out/2026, crontab `30 9 * * *`, 3 envios reais até 17/out) |
 
 ---
@@ -918,6 +926,8 @@ python manage.py enviar_cobrancas              # 09:30 — régua de cobrança d
                                                 #   --dry-run / --evento EV-123 / --data AAAA-MM-DD (só com --dry-run)
 # * * * * *  python manage.py verificar_atrasos_ifood  — a cada minuto, atraso de pedido iFood → chat (ver ATENDIMENTO_IFOOD.md)
 # */5 * * * * python manage.py verificar_extensao  — alerta WhatsApp (equipe) se a extensão do chat ficar offline com trabalho pendente
+# */30 * * * * python manage.py sincronizar_avaliacoes  — reviews do iFood (log em /var/log/arretado/avaliacoes.log)
+# */5 * * * *  python manage.py responder_avaliacoes    — sugestão de IA / envio automático conforme `modo` (ver AVALIACOES.md)
 python manage.py gerar_token_extensao --empresa <id> --nome "..."   # token da extensão de Chrome (imprime uma vez)
 
 # Consultar logs (prod)

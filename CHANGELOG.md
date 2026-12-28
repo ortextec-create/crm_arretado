@@ -7,6 +7,10 @@ corresponde a uma tag `vX.Y.Z` criada no checklist de deploy.
 
 ## [Não lançado]
 
+### Alterado
+- **Avaliações do iFood automáticas**: crons `sincronizar_avaliacoes` (*/30) e `responder_avaliacoes` (*/5)
+  ativos em produção (28/dez/2026). Modo `sugestao`: a IA só sugere, a equipe aprova.
+
 ## [v1.8.0] - 2026-12-11
 
 ### Adicionado
