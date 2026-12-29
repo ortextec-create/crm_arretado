@@ -558,6 +558,7 @@ export const avaliacoesApi = {
   regerar:     (id)          => api.post(`/avaliacoes/avaliacoes/${id}/regerar/`),
   descartar:   (id, motivo)  => api.post(`/avaliacoes/avaliacoes/${id}/descartar/`, { motivo }),
   resumo:      ()            => api.get('/avaliacoes/resumo/'),
+  pontuacao:   (params = {}) => api.get('/avaliacoes/pontuacao/', { params }),
   sincronizar: ()            => api.post('/avaliacoes/sincronizar/'),
   // Só existem na instância isolada de homologação (404 em produção)
   aoVivo: {

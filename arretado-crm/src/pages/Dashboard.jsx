@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { clientesApi, dashboardApi } from '../api/services'
+import { avaliacoesApi, clientesApi, dashboardApi } from '../api/services'
 import { useAuth } from '../hooks/useAuth'
 import Topbar from '../components/layout/Topbar'
-import { Btn, Avatar, StatusBadge, IntBadge, Spinner } from '../components/ui'
+import { Btn, Avatar, StatusBadge, IntBadge, Spinner, Modal } from '../components/ui'
 import styles from './Dashboard.module.css'
 
 const brl = (v) =>
@@ -18,6 +18,46 @@ const CANAL_COR = {
   eventos: '#7F77DD',
 }
 
+const fmtNota = (n) => (n == null ? '—' : n.toFixed(2).replace('.', ','))
+
+// Gráfico de linha em SVG: média móvel de 30 dias (linha) + média do dia (pontos).
+function GraficoPontuacao({ serie }) {
+  const W = 760, H = 280, ml = 40, mr = 16, mt = 16, mb = 32
+  const vals = serie.flatMap((s) => [s.media_dia, s.media_movel]).filter((v) => v != null)
+  if (!vals.length) return <p className={styles.pontSemDados}>Sem avaliações no período.</p>
+  const min = Math.max(1, Math.floor(Math.min(...vals) * 2) / 2 - 0.5)
+  const max = 5
+  const x = (i) => ml + (serie.length === 1 ? 0 : (i * (W - ml - mr)) / (serie.length - 1))
+  const y = (v) => mt + ((max - v) / (max - min)) * (H - mt - mb)
+  const linha = serie.map((s, i) => (s.media_movel == null ? null : `${x(i)},${y(s.media_movel)}`)).filter(Boolean).join(' ')
+  const ticks = []
+  for (let v = max; v >= min; v -= 0.5) ticks.push(v)
+  const passo = Math.ceil(serie.length / 8)
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className={styles.pontSvg} role="img" aria-label="Pontuação diária da loja no iFood">
+      {ticks.map((v) => (
+        <g key={v}>
+          <line x1={ml} x2={W - mr} y1={y(v)} y2={y(v)} stroke="var(--border)" strokeWidth="1" />
+          <text x={ml - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill="var(--texto-muted)">{v.toFixed(1).replace('.', ',')}</text>
+        </g>
+      ))}
+      <polyline points={linha} fill="none" stroke={CANAL_COR.ifood} strokeWidth="2.5" strokeLinejoin="round" />
+      {serie.map((s, i) => (
+        <g key={s.data}>
+          {s.media_dia != null && (
+            <circle cx={x(i)} cy={y(s.media_dia)} r="3.5" fill="var(--surface)" stroke={CANAL_COR.ifood} strokeWidth="1.5">
+              <title>{`${dataCurta(s.data)} — média do dia ${fmtNota(s.media_dia)} (${s.quantidade} aval.) · pontuação ${fmtNota(s.media_movel)}`}</title>
+            </circle>
+          )}
+          {i % passo === 0 && (
+            <text x={x(i)} y={H - 10} textAnchor="middle" fontSize="11" fill="var(--texto-muted)">{dataCurta(s.data)}</text>
+          )}
+        </g>
+      ))}
+    </svg>
+  )
+}
+
 export default function Dashboard() {
   const navigate = useNavigate()
   const { empresaAtiva, empresas } = useAuth()
@@ -26,6 +66,8 @@ export default function Dashboard() {
   const [resumo, setResumo] = useState(null)
   const [recentes, setRecentes] = useState([])
   const [loading, setLoading] = useState(true)
+  const [pontuacao, setPontuacao] = useState(null)
+  const [pontOpen, setPontOpen] = useState(false)
 
   const empresaParam = todas ? 'todas' : empresaAtiva?.id
 
@@ -45,6 +87,13 @@ export default function Dashboard() {
       })
       .finally(() => setLoading(false))
   }, [empresaParam])
+
+  useEffect(() => {
+    if (todas) { setPontuacao(null); return }
+    avaliacoesApi.pontuacao({ empresa: empresaParam, dias: 30 })
+      .then((r) => setPontuacao(r.data))
+      .catch(() => setPontuacao(null))
+  }, [empresaParam, todas])
 
   if (loading) {
     return (
@@ -89,10 +138,31 @@ export default function Dashboard() {
                 </button>
               </>
             )}
+            {pontuacao?.atual != null && (
+              <button className={styles.pontTag} onClick={() => setPontOpen(true)}
+                title="Pontuação das avaliações do iFood nos últimos 30 dias — clique para ver a evolução diária">
+                <i className="ti ti-star-filled" aria-hidden="true" /> iFood {fmtNota(pontuacao.atual)}
+              </button>
+            )}
             <Btn icon="plus" onClick={() => navigate('/clientes?novo=1')}>Novo Cliente</Btn>
           </>
         }
       />
+
+      <Modal open={pontOpen} onClose={() => setPontOpen(false)} title="Pontuação da loja no iFood" width={820}>
+        {pontuacao && (
+          <>
+            <p className={styles.pontResumo}>
+              <strong>{fmtNota(pontuacao.atual)}</strong> de 5 · média dos últimos {pontuacao.janela_dias} dias ({pontuacao.total_30d} avaliações)
+            </p>
+            <GraficoPontuacao serie={pontuacao.serie} />
+            <p className={styles.pontNota}>
+              Linha: pontuação (média móvel de {pontuacao.janela_dias} dias). Pontos: média das avaliações de cada dia.
+              Calculado a partir das avaliações sincronizadas no CRM — pode diferir do número exibido pelo iFood.
+            </p>
+          </>
+        )}
+      </Modal>
 
       <div className={styles.content}>
         {/* LINHA 1 — CARDS DE CANAL */}

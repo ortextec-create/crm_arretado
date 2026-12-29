@@ -210,6 +210,52 @@ class ResumoView(CrmAuthMixin, APIView):
         })
 
 
+class PontuacaoView(CrmAuthMixin, APIView):
+    """Pontuação da loja calculada das avaliações já sincronizadas (não é o número oficial do iFood).
+
+    `atual` = média dos últimos 30 dias. `serie` = 1 ponto por dia (últimos `dias`, máx. 90) com a média do dia
+    e a média móvel de 30 dias terminando naquele dia.
+    """
+    JANELA = 30
+
+    def get(self, request):
+        empresa = _resolver_empresa(request)
+        try:
+            dias = min(max(int(request.query_params.get('dias', 30)), 7), 90)
+        except ValueError:
+            dias = 30
+        hoje = timezone.localdate()
+        inicio = hoje - timedelta(days=dias - 1)
+        busca_ini = inicio - timedelta(days=self.JANELA - 1)
+        por_dia = {}
+        qs = AvaliacaoIFood.objects.filter(
+            empresa=empresa, nota__isnull=False,
+            criada_em_ifood__date__gte=busca_ini - timedelta(days=1)).values_list('criada_em_ifood', 'nota')
+        for criada, nota in qs:
+            d = timezone.localtime(criada).date()
+            if busca_ini <= d <= hoje:
+                soma, n = por_dia.get(d, (0.0, 0))
+                por_dia[d] = (soma + float(nota), n + 1)
+
+        def media(d_ini, d_fim):
+            soma = n = 0
+            for i in range((d_fim - d_ini).days + 1):
+                s, q = por_dia.get(d_ini + timedelta(days=i), (0.0, 0))
+                soma += s
+                n += q
+            return (round(soma / n, 2) if n else None), n
+
+        serie = []
+        for i in range(dias):
+            d = inicio + timedelta(days=i)
+            soma, n = por_dia.get(d, (0.0, 0))
+            movel, _ = media(d - timedelta(days=self.JANELA - 1), d)
+            serie.append({'data': d.isoformat(), 'media_dia': round(soma / n, 2) if n else None,
+                          'quantidade': n, 'media_movel': movel})
+        atual, total = media(hoje - timedelta(days=self.JANELA - 1), hoje)
+        return Response({'atual': atual, 'total_30d': total, 'janela_dias': self.JANELA, 'serie': serie})
+
+
 class ValidarTextoView(CrmAuthMixin, APIView):
     """Contador da tela: não envia nada."""
 

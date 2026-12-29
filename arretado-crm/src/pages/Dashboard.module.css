@@ -4,6 +4,17 @@
 
 /* Fase 5 do multi-empresa — badge/chip de empresa no Topbar (mesmo padrão de Financeiro.jsx) */
 .empresaBadge { color: var(--caramelo); font-weight: 600; font-size: 13px; align-self: center; margin-right: 4px; }
+.pontTag {
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px 13px; border-radius: 20px; align-self: center;
+  border: 1px solid var(--canal-ifood-fg, #D85A30); background: var(--canal-ifood-bg, transparent);
+  color: var(--canal-ifood-fg, #D85A30); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.pontTag:hover { filter: brightness(.95); }
+.pontResumo { margin: 0 0 8px; font-size: 14px; color: var(--texto-sec); }
+.pontResumo strong { font-size: 26px; color: var(--texto); }
+.pontSvg { width: 100%; height: auto; display: block; }
+.pontNota { margin: 8px 0 0; font-size: 12px; color: var(--texto-muted); }
+.pontSemDados { color: var(--texto-muted); font-size: 13px; }
 .chip {
   padding: 6px 13px; border-radius: 20px; border: 1px solid var(--border); background: var(--surface);
   color: var(--texto-muted); font-size: 12px; font-weight: 600; cursor: pointer; transition: all .12s; white-space: nowrap;
