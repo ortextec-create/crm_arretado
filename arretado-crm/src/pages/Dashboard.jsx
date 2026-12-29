@@ -58,6 +58,20 @@ function GraficoPontuacao({ serie }) {
   )
 }
 
+function Sparkline({ serie }) {
+  const pts = serie.map((s) => s.media_movel).filter((v) => v != null)
+  if (pts.length < 2) return null
+  const W = 140, H = 40
+  const min = Math.min(...pts), max = Math.max(...pts)
+  const span = max - min || 1
+  const d = pts.map((v, i) => `${(i * W) / (pts.length - 1)},${H - 4 - ((v - min) / span) * (H - 8)}`).join(' ')
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className={styles.kpiSpark} aria-hidden="true">
+      <polyline points={d} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 export default function Dashboard() {
   const navigate = useNavigate()
   const { empresaAtiva, empresas } = useAuth()
@@ -138,12 +152,6 @@ export default function Dashboard() {
                 </button>
               </>
             )}
-            {pontuacao?.atual != null && (
-              <button className={styles.pontTag} onClick={() => setPontOpen(true)}
-                title="Pontuação das avaliações do iFood nos últimos 30 dias — clique para ver a evolução diária">
-                <i className="ti ti-star-filled" aria-hidden="true" /> iFood {fmtNota(pontuacao.atual)}
-              </button>
-            )}
             <Btn icon="plus" onClick={() => navigate('/clientes?novo=1')}>Novo Cliente</Btn>
           </>
         }
@@ -165,6 +173,21 @@ export default function Dashboard() {
       </Modal>
 
       <div className={styles.content}>
+        {/* KPI DESTACADO — pontuação da loja no iFood */}
+        {pontuacao?.atual != null && (
+          <button className={styles.kpiPontuacao} onClick={() => setPontOpen(true)}
+            title="Clique para ver a evolução diária">
+            <i className="ti ti-star-filled" aria-hidden="true" />
+            <div className={styles.kpiTexto}>
+              <div className={styles.kpiLabel}>Pontuação da loja no iFood</div>
+              <div className={styles.kpiValor}>{fmtNota(pontuacao.atual)}<span> / 5</span></div>
+              <div className={styles.kpiSub}>média dos últimos {pontuacao.janela_dias} dias · {pontuacao.total_30d} avaliações</div>
+            </div>
+            <Sparkline serie={pontuacao.serie} />
+            <span className={styles.kpiVer}>Ver evolução <i className="ti ti-chevron-right" aria-hidden="true" /></span>
+          </button>
+        )}
+
         {/* LINHA 1 — CARDS DE CANAL */}
         <div className={styles.canaisGrid}>
           <div className={`${styles.canalCard} ${styles.canalIfood}`}>

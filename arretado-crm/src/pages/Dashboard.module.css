@@ -4,12 +4,23 @@
 
 /* Fase 5 do multi-empresa — badge/chip de empresa no Topbar (mesmo padrão de Financeiro.jsx) */
 .empresaBadge { color: var(--caramelo); font-weight: 600; font-size: 13px; align-self: center; margin-right: 4px; }
-.pontTag {
-  display: inline-flex; align-items: center; gap: 5px; padding: 6px 13px; border-radius: 20px; align-self: center;
-  border: 1px solid var(--canal-ifood-fg, #D85A30); background: var(--canal-ifood-bg, transparent);
-  color: var(--canal-ifood-fg, #D85A30); font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+.kpiPontuacao {
+  display: flex; align-items: center; gap: 20px; width: 100%; text-align: left; cursor: pointer;
+  margin-bottom: 14px; padding: 18px 24px; border-radius: var(--radius-md); box-shadow: var(--shadow-sm);
+  border: 1px solid var(--canal-ifood-fg, #D85A30); background: var(--canal-ifood-bg, var(--surface));
+  color: var(--canal-ifood-fg, #D85A30); transition: filter .12s;
 }
-.pontTag:hover { filter: brightness(.95); }
+.kpiPontuacao:hover { filter: brightness(.96); }
+.kpiPontuacao > i { font-size: 38px; }
+.kpiTexto { flex: 1; min-width: 0; }
+.kpiLabel { font-size: 11px; letter-spacing: .5px; text-transform: uppercase; font-weight: 600; opacity: .85; margin-bottom: 6px; }
+.kpiValor { font-family: 'Playfair Display', serif; font-size: 40px; font-weight: 700; line-height: 1; margin-bottom: 6px; }
+.kpiValor span { font-size: 16px; font-weight: 600; opacity: .7; }
+.kpiSub { font-size: 12px; opacity: .8; }
+.kpiSpark { width: 140px; height: 40px; flex-shrink: 0; }
+.kpiVer { font-size: 12px; font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px; }
+.kpiVer i { font-size: 14px; }
+@media (max-width: 700px) { .kpiSpark { display: none; } .kpiValor { font-size: 32px; } }
 .pontResumo { margin: 0 0 8px; font-size: 14px; color: var(--texto-sec); }
 .pontResumo strong { font-size: 26px; color: var(--texto); }
 .pontSvg { width: 100%; height: auto; display: block; }
