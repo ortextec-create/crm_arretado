@@ -31,11 +31,10 @@ def gerar_pdf_aditivo(aditivo) -> bytes:
 
 def _gerar_conteudo(aditivo) -> bytes:
     from io import BytesIO
-    from .models import ConfiguracaoContrato
-
-    cfg      = ConfiguracaoContrato.get()
-    st       = _estilos()
     contrato = aditivo.contrato
+    # O aditivo segue a empresa e as condições do contrato que ele altera.
+    cfg      = contrato.config_emissao()
+    st       = _estilos()
 
     buf = BytesIO()
     doc = SimpleDocTemplate(

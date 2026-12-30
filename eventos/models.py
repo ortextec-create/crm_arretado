@@ -658,6 +658,16 @@ class ConfiguracaoContrato(models.Model):
     def __str__(self):
         return f'Config. Contrato — {self.razao_social_contratada}'
 
+    def snapshot(self):
+        """Valores em formato JSON, para gravar no Contrato emitido."""
+        dados = {}
+        for f in self._meta.concrete_fields:
+            if f.name in ('id', 'atualizado_em'):
+                continue
+            valor = getattr(self, f.attname)
+            dados[f.name] = str(valor) if isinstance(valor, Decimal) else valor
+        return dados
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Contrato — emitido a partir de um Orçamento aprovado (ver Contrato.md)
@@ -703,6 +713,15 @@ class Contrato(models.Model):
     # o sistema não calcula multa no encerramento de adiamento.
     possui_clausula_adiamento = models.BooleanField(default=False)
 
+    # ── Modelo e dados da CONTRATADA na emissão ──
+    # Reimpressão, aditivo e prazos/multas usam isto, nunca a configuração atual:
+    # mudar a empresa (CNPJ, prazos, percentuais) não altera contrato já assinado.
+    MODELO_2026 = '2026'
+    MODELO_ATUAL = MODELO_2026
+
+    modelo_versao = models.CharField(max_length=20, default=MODELO_ATUAL, editable=False)
+    dados_emissao = models.JSONField(default=dict, blank=True, editable=False)
+
     # ── Snapshot da entrada paga no ato da assinatura (ver PAGAMENTOS_CONTRATO.md) ──
     # Só é a fonte da tabela de pagamentos do PDF quando `evento` (acima) é None —
     # com Evento vinculado, a tabela lê de `evento.pagamentos` (fonte única, nunca as duas juntas)
@@ -721,6 +740,21 @@ class Contrato(models.Model):
 
     def __str__(self):
         return f'{self.numero} — {self.contratante_nome}'
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not self.dados_emissao:
+            self.dados_emissao = ConfiguracaoContrato.get().snapshot()
+        super().save(*args, **kwargs)
+
+    def config_emissao(self):
+        """ConfiguracaoContrato (não salva) como era na emissão deste contrato."""
+        if not self.dados_emissao:
+            return ConfiguracaoContrato.get()
+        campos = {f.name: f for f in ConfiguracaoContrato._meta.concrete_fields}
+        return ConfiguracaoContrato(**{
+            nome: campos[nome].to_python(valor)
+            for nome, valor in self.dados_emissao.items() if nome in campos
+        })
 
     @classmethod
     def proximo_numero(cls):

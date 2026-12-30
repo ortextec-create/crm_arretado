@@ -404,6 +404,8 @@ class EventoViewSet(
         antecedencia = (evento.data_evento - hoje).days
         producao = evento.status in ('em_producao', 'pronto')
         contrato = next(iter(evento.contratos.all()), None)
+        if contrato:
+            cfg = contrato.config_emissao()
         multa_pct = None
         if contrato and contrato.possui_clausula_adiamento:
             multa_pct = regras_adiamento.faixa_multa_pct(antecedencia, producao, cfg)
@@ -500,13 +502,15 @@ class EventoViewSet(
         if not adiamento:
             return _erro('sem_adiamento', 'Este evento não tem adiamento em andamento.')
         cfg = ConfiguracaoContrato.get()
+        contrato = next(iter(evento.contratos.all()), None)
+        prazo_dias = (contrato.config_emissao() if contrato else cfg).prazo_maximo_adiamento_dias
         if adiamento.prorrogacoes >= cfg.prorrogacoes_adiamento_max:
             return _erro('limite_prorrogacoes', 'O número máximo de prorrogações já foi atingido.')
         motivo = (request.data.get('motivo') or '').strip()
         if not motivo:
             return _erro('motivo_obrigatorio', 'Informe o motivo da prorrogação.')
         limite_anterior = adiamento.limite
-        adiamento.limite = limite_anterior + datetime.timedelta(days=cfg.prazo_maximo_adiamento_dias)
+        adiamento.limite = limite_anterior + datetime.timedelta(days=prazo_dias)
         adiamento.prorrogacoes += 1
         adiamento.save(update_fields=['limite', 'prorrogacoes'])
         registrar(
@@ -559,8 +563,8 @@ class EventoViewSet(
         return Response(self._simular(evento, adiamento, desfecho, retido))
 
     def _simular(self, evento, adiamento, desfecho, retido):
-        cfg = ConfiguracaoContrato.get()
         contrato = next(iter(evento.contratos.all()), None)
+        cfg = contrato.config_emissao() if contrato else ConfiguracaoContrato.get()
         valor_pago = evento.sinal_pago
         valor_contrato = _valor_referencia_contrato(contrato) if contrato else evento.valor_total
         sem_clausula = desfecho == 'rescisao' and adiamento.multa_pct is None
@@ -615,8 +619,8 @@ class EventoViewSet(
         except InvalidOperation:
             return _erro('valor_invalido', 'Valores devem ser números não negativos.')
 
-        cfg = ConfiguracaoContrato.get()
         contrato = next(iter(evento.contratos.all()), None)
+        cfg = contrato.config_emissao() if contrato else ConfiguracaoContrato.get()
         valor_pago = evento.sinal_pago
         valor_contrato = _valor_referencia_contrato(contrato) if contrato else evento.valor_total
         retido = retido_in or Decimal('0')
@@ -986,7 +990,7 @@ class EventoViewSet(
             )
         campos_data = {}
         if mudou_data:
-            cfg = ConfiguracaoContrato.get()
+            cfg = contrato.config_emissao()
             campos_data = dict(
                 data_evento_anterior=data_ref, hora_evento_anterior=hora_ref,
                 data_evento_nova=evento.data_evento, hora_evento_nova=evento.hora_evento,

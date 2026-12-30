@@ -1,8 +1,8 @@
 """
 Geração do PDF do Contrato de Aquisição de Produtos, com papel timbrado
 (mesmo padrão de pdf_orcamento.py). Nenhum número/prazo/percentual é
-hardcoded aqui — tudo vem de ConfiguracaoContrato.get() ou do snapshot
-gravado no próprio Contrato (ver Contrato.md).
+hardcoded aqui — tudo vem do snapshot
+gravado no próprio Contrato (`config_emissao()` e campos do model) (ver Contrato.md).
 """
 from decimal import Decimal
 from io import BytesIO
@@ -227,9 +227,11 @@ def _tabela_pagamentos(contrato, st) -> list:
 # ── Geração do conteúdo ────────────────────────────────────────────────────────
 
 def _gerar_conteudo(contrato) -> bytes:
-    from .models import ConfiguracaoContrato
+    # Só existe o modelo 2026. Um modelo novo ganha gerador próprio; este não muda.
+    if contrato.modelo_versao != contrato.MODELO_2026:
+        raise ValueError(f'Modelo de contrato desconhecido: {contrato.modelo_versao}')
 
-    cfg = ConfiguracaoContrato.get()
+    cfg = contrato.config_emissao()
     st  = _estilos()
 
     buf = BytesIO()
