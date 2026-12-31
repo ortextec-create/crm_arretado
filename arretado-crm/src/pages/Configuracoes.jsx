@@ -503,6 +503,14 @@ export default function Configuracoes() {
               />
             </label>
             <label className={styles.field}>
+              <span>Inscrição Municipal</span>
+              <input
+                type="text"
+                value={formContrato.inscricao_municipal}
+                onChange={e => setContrato('inscricao_municipal', e.target.value)}
+              />
+            </label>
+            <label className={styles.field}>
               <span>Endereço</span>
               <input
                 type="text"
@@ -656,6 +664,50 @@ export default function Configuracoes() {
                 type="number" min={0}
                 value={formContrato.prazo_devolucao_dias}
                 onChange={e => setContrato('prazo_devolucao_dias', parseInt(e.target.value) || 0)}
+              />
+            </label>
+          </div>
+
+          <p className={styles.subLabel}>Modelo 2027.1</p>
+          <div className={styles.grid3}>
+            <label className={styles.field}>
+              <span>Multa se a empresa rescindir (%)</span>
+              <input
+                type="number" min={0}
+                value={formContrato.multa_rescisao_contratado_pct}
+                onChange={e => setContrato('multa_rescisao_contratado_pct', parseInt(e.target.value) || 0)}
+              />
+            </label>
+            <label className={styles.field}>
+              <span>Desistência à distância (dias)</span>
+              <input
+                type="number" min={0}
+                value={formContrato.prazo_desistencia_dias}
+                onChange={e => setContrato('prazo_desistencia_dias', parseInt(e.target.value) || 0)}
+              />
+            </label>
+            <label className={styles.field}>
+              <span>Antecedência para adiar (dias)</span>
+              <input
+                type="number" min={0}
+                value={formContrato.adiamento_antecedencia_minima_dias}
+                onChange={e => setContrato('adiamento_antecedencia_minima_dias', parseInt(e.target.value) || 0)}
+              />
+            </label>
+            <label className={styles.field}>
+              <span>Informações do evento (horas)</span>
+              <input
+                type="number" min={0}
+                value={formContrato.prazo_informacoes_horas}
+                onChange={e => setContrato('prazo_informacoes_horas', parseInt(e.target.value) || 0)}
+              />
+            </label>
+            <label className={styles.field}>
+              <span>Saldo após notificação (horas)</span>
+              <input
+                type="number" min={0}
+                value={formContrato.prazo_notificacao_saldo_horas}
+                onChange={e => setContrato('prazo_notificacao_saldo_horas', parseInt(e.target.value) || 0)}
               />
             </label>
           </div>

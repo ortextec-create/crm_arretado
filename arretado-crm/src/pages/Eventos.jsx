@@ -2250,7 +2250,7 @@ function ModalEmitirContratoEvento({ evento, onClose, onGerado }) {
   const [temEnderecoPrincipal, setTemEnderecoPrincipal] = useState(false)
   const [form, setForm] = useState({
     cpf: '', rg: '', rg_orgao_emissor: '', nacionalidade: 'brasileira',
-    profissao: '', estado_civil: '', endereco_avulso: '',
+    profissao: '', estado_civil: '', endereco_avulso: '', celebrado_a_distancia: false,
   })
   const [saving, setSaving] = useState(false)
   const [erro,   setErro]   = useState('')
@@ -2426,6 +2426,15 @@ function ModalEmitirContratoEvento({ evento, onClose, onGerado }) {
         Pagamentos — use-a para lançar novas parcelas. O contrato exibe automaticamente todos os
         pagamentos já registrados no evento.
       </p>
+
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '12px 0' }}>
+        <input
+          type="checkbox"
+          checked={form.celebrado_a_distancia}
+          onChange={e => set('celebrado_a_distancia', e.target.checked)}
+        />
+        Contrato fechado à distância (WhatsApp, internet ou telefone)
+      </label>
 
       {erro && <p className={styles.error}><i className="ti ti-alert-circle" /> {erro}</p>}
       <div className={styles.stepNav}>

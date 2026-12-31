@@ -549,7 +549,7 @@ class ContratoSerializer(serializers.ModelSerializer):
             'data_evento', 'hora_evento', 'local_evento',
             'valor_total', 'percentual_sinal', 'valor_sinal', 'data_quitacao',
             'valor_entrada_pago', 'forma_pagamento_entrada', 'data_pagamento_entrada',
-            'observacao_entrada',
+            'observacao_entrada', 'modelo_versao', 'celebrado_a_distancia',
             'criado_em', 'atualizado_em',
         ]
         read_only_fields = fields
@@ -580,7 +580,7 @@ class ConfiguracaoContratoSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'razao_social_contratada', 'cnpj_contratada', 'endereco_contratada',
-            'instagram_contratada', 'telefone_contratada',
+            'inscricao_municipal', 'instagram_contratada', 'telefone_contratada',
             'representante_nome', 'representante_nacionalidade', 'representante_estado_civil',
             'representante_profissao', 'representante_rg', 'representante_cpf', 'representante_endereco',
             'percentual_sinal', 'prazo_quitacao_dias', 'multa_inadimplencia_pct', 'juros_mora_pct_mes',
@@ -588,6 +588,8 @@ class ConfiguracaoContratoSerializer(serializers.ModelSerializer):
             'multa_rescisao_acima_60_dias_pct', 'multa_rescisao_30_60_dias_pct',
             'multa_rescisao_abaixo_30_dias_pct', 'multa_rescisao_abaixo_7_dias_pct',
             'prazo_devolucao_dias', 'foro_comarca', 'foro_estado',
+            'multa_rescisao_contratado_pct', 'prazo_desistencia_dias', 'adiamento_antecedencia_minima_dias',
+            'prazo_informacoes_horas', 'prazo_notificacao_saldo_horas',
             'prazo_maximo_adiamento_dias', 'prorrogacoes_adiamento_max', 'dias_followup_adiamento',
             'atualizado_em',
         ]

@@ -599,6 +599,7 @@ class ConfiguracaoContrato(models.Model):
         max_length=400, blank=True,
         default='Avenida João Antônio Leitão, nº 3733, Bairro Piçarreira, CEP 64.055-400, Teresina/PI',
     )
+    inscricao_municipal      = models.CharField(max_length=30, blank=True, default='')
     instagram_contratada     = models.CharField(max_length=50, blank=True, default='@arretadodoces')
     telefone_contratada      = models.CharField(max_length=20, blank=True, default='(86) 99816-4324')
 
@@ -634,12 +635,25 @@ class ConfiguracaoContrato(models.Model):
 
     prazo_devolucao_dias = models.PositiveIntegerField(default=30)
 
+    # Usados a partir do modelo 2027.1
+    multa_rescisao_contratado_pct      = models.DecimalField(max_digits=5, decimal_places=2, default=15)
+    prazo_desistencia_dias             = models.PositiveIntegerField(default=7)
+    adiamento_antecedencia_minima_dias = models.PositiveIntegerField(default=30)
+    prazo_informacoes_horas            = models.PositiveIntegerField(default=48)
+    prazo_notificacao_saldo_horas      = models.PositiveIntegerField(default=24)
+
     # Adiamento de evento (ver ADIAMENTO.md)
     prazo_maximo_adiamento_dias = models.PositiveIntegerField(
         default=180, help_text='Nova data do evento até data original + N dias',
     )
     prorrogacoes_adiamento_max = models.PositiveSmallIntegerField(default=1)
     dias_followup_adiamento = models.PositiveIntegerField(default=30)
+
+    # Modelo usado nos contratos novos. Fora da API de propósito: a ativação do
+    # 2027.1 depende das regras de acerto/adiamento (fase 3).
+    modelo_contrato = models.CharField(
+        max_length=20, default='2026', choices=[('2026', '2026'), ('2027.1', '2027.1')],
+    )
 
     # Foro
     foro_comarca = models.CharField(max_length=100, blank=True, default='Teresina')
@@ -662,7 +676,7 @@ class ConfiguracaoContrato(models.Model):
         """Valores em formato JSON, para gravar no Contrato emitido."""
         dados = {}
         for f in self._meta.concrete_fields:
-            if f.name in ('id', 'atualizado_em'):
+            if f.name in ('id', 'atualizado_em', 'modelo_contrato'):
                 continue
             valor = getattr(self, f.attname)
             dados[f.name] = str(valor) if isinstance(valor, Decimal) else valor
@@ -713,13 +727,17 @@ class Contrato(models.Model):
     # o sistema não calcula multa no encerramento de adiamento.
     possui_clausula_adiamento = models.BooleanField(default=False)
 
+    # Fechado fora do estabelecimento (mensagem, internet, telefone): no modelo
+    # 2027.1 dá direito de desistência (Cláusula 10ª, parágrafo único).
+    celebrado_a_distancia = models.BooleanField(default=False)
+
     # ── Modelo e dados da CONTRATADA na emissão ──
     # Reimpressão, aditivo e prazos/multas usam isto, nunca a configuração atual:
     # mudar a empresa (CNPJ, prazos, percentuais) não altera contrato já assinado.
     MODELO_2026 = '2026'
-    MODELO_ATUAL = MODELO_2026
+    MODELO_2027 = '2027.1'
 
-    modelo_versao = models.CharField(max_length=20, default=MODELO_ATUAL, editable=False)
+    modelo_versao = models.CharField(max_length=20, default=MODELO_2026, editable=False)
     dados_emissao = models.JSONField(default=dict, blank=True, editable=False)
 
     # ── Snapshot da entrada paga no ato da assinatura (ver PAGAMENTOS_CONTRATO.md) ──
@@ -743,7 +761,9 @@ class Contrato(models.Model):
 
     def save(self, *args, **kwargs):
         if self._state.adding and not self.dados_emissao:
-            self.dados_emissao = ConfiguracaoContrato.get().snapshot()
+            cfg = ConfiguracaoContrato.get()
+            self.modelo_versao = cfg.modelo_contrato
+            self.dados_emissao = cfg.snapshot()
         super().save(*args, **kwargs)
 
     def config_emissao(self):

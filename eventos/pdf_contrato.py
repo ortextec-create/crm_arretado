@@ -43,7 +43,11 @@ MESES = [
 
 
 def gerar_pdf_contrato(contrato) -> bytes:
-    content_bytes = _gerar_conteudo(contrato)
+    if contrato.modelo_versao == contrato.MODELO_2027:
+        from .pdf_contrato_2027 import gerar_conteudo
+        content_bytes = gerar_conteudo(contrato)
+    else:
+        content_bytes = _gerar_conteudo(contrato)
     return _mesclar_timbre(content_bytes)
 
 
@@ -227,7 +231,7 @@ def _tabela_pagamentos(contrato, st) -> list:
 # ── Geração do conteúdo ────────────────────────────────────────────────────────
 
 def _gerar_conteudo(contrato) -> bytes:
-    # Só existe o modelo 2026. Um modelo novo ganha gerador próprio; este não muda.
+    # Modelo 2026. Cada modelo tem gerador próprio; o texto deste não muda.
     if contrato.modelo_versao != contrato.MODELO_2026:
         raise ValueError(f'Modelo de contrato desconhecido: {contrato.modelo_versao}')
 

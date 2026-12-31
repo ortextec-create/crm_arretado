@@ -298,3 +298,12 @@ sucesso do contrato). `aditivosApi` novo em `services.js`, mesmo padrão de `con
   aditivo novo — sempre via `_valor_referencia_contrato()` (considera o último aditivo já emitido)
 - Não permitir aditivo de evento `cancelado`/`entregue`
 - Não pedir CPF/RG/endereço de novo no fluxo de aditivo — já estão no `Contrato` original
+
+## Modelo 2027.1 (fase 2 — escrito, ainda desativado)
+
+- Gerador: `eventos/pdf_contrato_2027.py` (texto do advogado, `contrato_4`). O `pdf_contrato.py` segue sendo o 2026.
+- `ConfiguracaoContrato.modelo_contrato` escolhe o modelo dos contratos novos (padrão `2026`, fora da API).
+- `Contrato.celebrado_a_distancia` é marcado na emissão; a desistência ainda não é calculada.
+- **Só ativar depois da fase 3** (acerto, adiamento, multa em cancelamento/remarcação, devolução em dias corridos).
+- Na ativação, ajustar a configuração: razão social, CNPJ, inscrição municipal, endereço (Rua),
+  multa por atraso 2%, devolução 10 dias.

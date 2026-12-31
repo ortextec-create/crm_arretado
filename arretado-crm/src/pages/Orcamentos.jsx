@@ -1682,7 +1682,7 @@ function ModalEmitirContrato({ orc, onClose, onGerado }) {
   const [temEnderecoPrincipal, setTemEnderecoPrincipal] = useState(false)
   const [form, setForm] = useState({
     cpf: '', rg: '', rg_orgao_emissor: '', nacionalidade: 'brasileira',
-    profissao: '', estado_civil: '', endereco_avulso: '',
+    profissao: '', estado_civil: '', endereco_avulso: '', celebrado_a_distancia: false,
   })
   const [saving, setSaving] = useState(false)
   const [erro,   setErro]   = useState('')
@@ -1912,6 +1912,15 @@ function ModalEmitirContrato({ orc, onClose, onGerado }) {
           </div>
         </div>
       )}
+
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '12px 0' }}>
+        <input
+          type="checkbox"
+          checked={form.celebrado_a_distancia}
+          onChange={e => set('celebrado_a_distancia', e.target.checked)}
+        />
+        Contrato fechado à distância (WhatsApp, internet ou telefone)
+      </label>
 
       {erro && <p className={styles.erro}>{erro}</p>}
       <div className={styles.modalActions}>

@@ -925,6 +925,7 @@ class EventoViewSet(
             valor_sinal=valor_sinal,
             data_quitacao=data_quitacao,
             possui_clausula_adiamento=True,
+            celebrado_a_distancia=request.data.get('celebrado_a_distancia') in (True, 'true'),
             **_campos_entrada_contrato(request),
         )
 
@@ -1796,6 +1797,7 @@ class OrcamentoViewSet(
             valor_sinal=valor_sinal,
             data_quitacao=data_quitacao,
             possui_clausula_adiamento=True,
+            celebrado_a_distancia=request.data.get('celebrado_a_distancia') in (True, 'true'),
             **_campos_entrada_contrato(request),
         )
 
