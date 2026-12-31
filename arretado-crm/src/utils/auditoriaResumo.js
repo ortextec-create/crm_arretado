@@ -42,6 +42,7 @@ export const ACAO_LABEL = {
   evento_retomado: 'Evento retomado',
   adiamento_prorrogado: 'Adiamento prorrogado',
   adiamento_encerrado: 'Adiamento encerrado',
+  evento_rescindido: 'Evento rescindido',
   config_avaliacoes_alterada: 'Configuração de avaliações alterada',
   avaliacao_resposta_aprovada: 'Resposta de avaliação aprovada',
   avaliacao_resposta_manual: 'Resposta de avaliação escrita pela equipe',
@@ -91,6 +92,7 @@ export const ACAO_COR = {
   evento_retomado: 'var(--verde)',
   adiamento_prorrogado: 'var(--caramelo)',
   adiamento_encerrado: '#ef4444',
+  evento_rescindido: '#ef4444',
   config_avaliacoes_alterada: 'var(--caramelo)',
   avaliacao_resposta_aprovada: 'var(--verde)',
   avaliacao_resposta_manual: 'var(--verde)',
@@ -173,6 +175,8 @@ export function resumo(log) {
       return `Evento ${d.evento_numero ?? '—'} · limite ${d.limite ?? '—'}`
     case 'adiamento_prorrogado':
       return `Novo limite ${d.limite ?? '—'}`
+    case 'evento_rescindido':
+      return `Evento ${d.evento_numero ?? '—'} · devolução ${d.devolucao ?? '—'}`
     case 'adiamento_encerrado':
       return `${d.desfecho ?? '—'}`
     default:

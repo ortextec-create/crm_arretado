@@ -158,7 +158,15 @@ export default function Eventos() {
         cancelar:         () => eventosApi.cancelar(eventoId),
       }[acao]
       if (!fn) return
-      const res = await fn()
+      let res
+      try {
+        res = await fn()
+      } catch (e) {
+        // Contrato 2027.1 à distância: produção dentro do prazo de desistência só confirmando
+        if (e?.response?.data?.detail !== 'prazo_desistencia') throw e
+        if (!window.confirm(`${e.response.data.mensagem}\n\nIniciar a produção mesmo assim?`)) return
+        res = await eventosApi.iniciarProducao(eventoId, { confirmar_desistencia: true })
+      }
       setEventoAtivo(res.data)
       loadEventos(); loadStats()
       setToast({ message: 'Status atualizado com sucesso.', type: 'success' })
@@ -511,6 +519,9 @@ export default function Eventos() {
           <ModalRetomar {...comum} onFeito={(d) => { handleAcaoDatas(d, 'Evento retomado.'); if (!d.aditivo_sugerido) fechar() }}
             onProrrogar={() => setAcaoData({ tipo: 'prorrogar' })}
             onAditivo={() => { fechar(); abrirEmitirAditivo(eventoAtivo) }} />
+        )
+        if (acaoData.tipo === 'rescindir') return (
+          <ModalRescindir {...comum} onFeito={(d) => { handleAcaoDatas(d, 'Contrato rescindido.'); fechar() }} />
         )
         if (acaoData.tipo === 'encerrar') return (
           <ModalEncerrarAdiamento {...comum} onFeito={(d) => { handleAcaoDatas(d, 'Adiamento encerrado.'); fechar() }} />
@@ -1382,13 +1393,14 @@ function ModalDetalheEvento({ evento, onClose, onAcao, onItemAdded, onToast, onE
     { key: 'iniciar_producao', label: 'Iniciar produção',  icon: 'ti-chef-hat',       show: evento.pode_iniciar_producao, variant: 'primary' },
     { key: 'marcar_pronto',    label: 'Marcar como pronto',icon: 'ti-package',         show: evento.pode_marcar_pronto,    variant: 'primary' },
     { key: 'entregar',         label: 'Entregar',          icon: 'ti-truck-delivery', show: evento.pode_entregar,         variant: 'primary' },
-    { key: 'cancelar',         label: 'Cancelar',          icon: 'ti-ban',            show: evento.pode_cancelar,         variant: 'danger'  },
+    { key: 'cancelar',         label: 'Cancelar',          icon: 'ti-ban',            show: evento.pode_cancelar && !evento.regras_2027, variant: 'danger' },
+    { key: 'rescindir',        label: 'Rescindir contrato', icon: 'ti-ban',           show: evento.regras_2027 && !['entregue', 'cancelado'].includes(evento.status), variant: 'danger', onClick: () => onAcaoDatas('rescindir') },
     { key: 'remarcar',         label: 'Remarcar',          icon: 'ti-calendar-event', show: evento.pode_remarcar,         variant: 'secondary', onClick: () => onAcaoDatas('remarcar') },
     { key: 'adiar',            label: 'Adiar',             icon: 'ti-player-pause',   show: evento.pode_adiar,            variant: 'secondary', onClick: () => onAcaoDatas('adiar') },
     { key: 'retomar',          label: 'Retomar com nova data', icon: 'ti-player-play', show: evento.pode_retomar,         variant: 'primary', disabled: adVencido, title: adVencido ? 'Prorrogue o prazo para retomar' : '', onClick: () => onAcaoDatas('retomar') },
     { key: 'prorrogar',        label: 'Prorrogar prazo',   icon: 'ti-clock-plus',     show: evento.pode_retomar,          variant: 'secondary', disabled: (adVigente?.prorrogacoes_restantes ?? 0) < 1, title: (adVigente?.prorrogacoes_restantes ?? 0) < 1 ? 'Nenhuma prorrogação restante' : '', onClick: () => onAcaoDatas('prorrogar') },
     { key: 'contato',          label: 'Registrar contato', icon: 'ti-phone',          show: evento.pode_retomar,          variant: 'secondary', onClick: () => onAcaoDatas('contato') },
-    { key: 'encerrar',         label: 'Encerrar adiamento', icon: 'ti-ban',           show: evento.pode_retomar,          variant: 'danger', onClick: () => onAcaoDatas('encerrar') },
+    { key: 'encerrar',         label: 'Encerrar adiamento', icon: 'ti-ban',           show: evento.pode_retomar && !evento.regras_2027, variant: 'danger', onClick: () => onAcaoDatas('encerrar') },
   ]
 
   const cfg = STATUS_CONFIG[evento.status] || {}
@@ -1515,6 +1527,9 @@ function ModalDetalheEvento({ evento, onClose, onAcao, onItemAdded, onToast, onE
               </div>
             )}
             <div className={`${styles.financeiroLinha} ${styles.financeiroTotal}`}><span>Total</span><span>{fmt(evento.valor_total)}</span></div>
+            {Number(evento.multa_alteracao_data) > 0 && (
+              <div className={styles.financeiroLinha}><span>Multa por alteração de data</span><span>{fmt(evento.multa_alteracao_data)}</span></div>
+            )}
             <div className={styles.financeiroLinha}><span>Sinal pago</span><span>{fmt(evento.sinal_pago)}</span></div>
             <div className={`${styles.financeiroLinha} ${styles.financeiroTotal} ${Number(evento.saldo_restante) > 0 ? styles.saldoPendente : styles.saldoQuitado}`}>
               <span>Saldo restante</span>
@@ -2667,7 +2682,20 @@ function ModalRemarcar({ evento, onClose, onFeito, onAditivo }) {
     try {
       const body = { data_evento: data, hora_evento: hora || null, motivo: motivo.trim(), solicitado_por: por }
       if (emProducao) { body.confirmar_producao = true; body.voltar_para_confirmado = voltar }
-      const res = await eventosApi.remarcar(evento.id, body)
+      let res
+      try {
+        res = await eventosApi.remarcar(evento.id, body)
+      } catch (e) {
+        const d = e?.response?.data
+        if (d?.detail !== 'multa_remarcacao') throw e
+        if (window.confirm(`${d.mensagem}\n\nOK para remarcar COBRANDO a multa.`)) {
+          res = await eventosApi.remarcar(evento.id, { ...body, confirmar_multa: true })
+        } else if (window.confirm('Remarcar SEM cobrar a multa? A dispensa fica registrada na auditoria.')) {
+          res = await eventosApi.remarcar(evento.id, { ...body, dispensar_multa: true })
+        } else {
+          return
+        }
+      }
       onFeito(res.data)
       if (res.data.aditivo_sugerido) setFeito(res.data)
     } catch (e) {
@@ -3088,6 +3116,111 @@ function ModalEncerrarAdiamento({ evento, onClose, onFeito }) {
         <Btn variant="ghost" onClick={onClose} disabled={saving}>Voltar</Btn>
         <Btn onClick={encerrar} disabled={!podeEncerrar} style={{ background: '#DC2626' }}>
           {saving ? <Spinner size={14} /> : <i className="ti ti-ban" />} {num(devolucao) > 0 ? 'Encerrar e gerar devolução' : 'Encerrar adiamento'}
+        </Btn>
+      </div>
+    </Modal>
+  )
+}
+
+// ─── Modal: Rescindir contrato 2027.1 ─────────────────────────────────────────
+// O acerto é sempre calculado pelo backend (rescisao/simular/).
+
+function ModalRescindir({ evento, onClose, onFeito }) {
+  const noPrazo = !!evento.desistencia_ate && hojeISO() <= evento.desistencia_ate
+  const [desfecho, setDesfecho] = useState(noPrazo ? 'desistencia' : 'rescisao')
+  const [campos, setCampos] = useState({ valor_producao: '', valor_entregue: '', valor_multa: '', valor_devolucao: '' })
+  const [sim,    setSim]    = useState(null)
+  const [obs,    setObs]    = useState('')
+  const [saving, setSaving] = useState(false)
+  const [erro,   setErro]   = useState('')
+  const manual = desfecho === 'acordo_manual'
+  const comValores = ['rescisao', 'forca_maior', 'acordo_manual'].includes(desfecho)
+  const corpo = () => ({
+    desfecho,
+    ...Object.fromEntries(Object.entries(campos).filter(([, v]) => v !== '')),
+  })
+
+  useEffect(() => {
+    let atual = true
+    setErro('')
+    eventosApi.simularRescisao(evento.id, corpo())
+      .then(r => { if (atual) setSim(r.data) })
+      .catch(e => { if (atual) { setSim(null); setErro(erroApi(e, 'Erro ao calcular o acerto.')) } })
+    return () => { atual = false }
+  }, [evento.id, desfecho, campos]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function salvar() {
+    setSaving(true); setErro('')
+    try {
+      const res = await eventosApi.rescindir(evento.id, { ...corpo(), observacao: obs.trim() })
+      onFeito(res.data)
+    } catch (e) {
+      setErro(erroApi(e, 'Erro ao rescindir o contrato.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const campo = (nome, rotulo) => (
+    <div className={styles.formGroup}>
+      <label>{rotulo}</label>
+      <input type="number" min="0" step="0.01" value={campos[nome]}
+        onChange={e => setCampos(c => ({ ...c, [nome]: e.target.value }))} />
+    </div>
+  )
+  const linha = (rotulo, valor) => (
+    <div><span>{rotulo}</span><strong>{valor == null ? '—' : fmt(valor)}</strong></div>
+  )
+
+  return (
+    <Modal open title={`Rescindir contrato · ${evento.numero}`} onClose={onClose} width={680}>
+      <div className={styles.formGroup}>
+        <label>Desfecho</label>
+        <select value={desfecho} onChange={e => setDesfecho(e.target.value)}>
+          {noPrazo
+            ? <option value="desistencia">Desistência (até {fmtData(evento.desistencia_ate)})</option>
+            : <option value="rescisao">Rescisão pelo cliente</option>}
+          <option value="rescisao_empresa">Rescisão pela empresa</option>
+          <option value="forca_maior">Força maior</option>
+          <option value="acordo_manual">Acordo manual (distrato)</option>
+        </select>
+      </div>
+
+      {comValores && (
+        <div className={styles.grid2Datas}>
+          {campo('valor_producao', manual ? 'Valor retido' : 'Produzido e não entregue (R$)')}
+          {!manual && campo('valor_entregue', 'Já entregue (R$)')}
+          {manual && campo('valor_multa', 'Multa (R$)')}
+          {manual && campo('valor_devolucao', 'Devolução (R$)')}
+        </div>
+      )}
+
+      {sim && (
+        <div className={styles.resumoMini}>
+          {linha('Total pago', sim.valor_pago)}
+          {linha(sim.multa_pct != null ? `Multa (${Number(sim.multa_pct)}% de ${fmt(sim.valor_contrato)})` : 'Multa', sim.multa)}
+          {linha('Retido', sim.retido)}
+          {Number(sim.indenizacao) > 0 && linha('Multa da empresa', sim.indenizacao)}
+          {linha('Devolver', sim.devolucao)}
+        </div>
+      )}
+      {sim && Number(sim.devolucao) > 0 && (
+        <p className={styles.textoSec}>A devolução vai para Contas a Pagar, com vencimento em {fmtData(sim.vencimento_devolucao)}.</p>
+      )}
+
+      <div className={styles.formGroup}>
+        <label>Observação *</label>
+        <textarea rows={3} value={obs} onChange={e => setObs(e.target.value)} />
+      </div>
+      <div className={styles.avisoInfo}>
+        <i className="ti ti-ban" />
+        <div><span>O evento vai para <strong>Cancelado</strong> e o cliente recebe o aviso por WhatsApp. Não dá para desfazer.</span></div>
+      </div>
+      {erro && <p className={styles.error}><i className="ti ti-alert-circle" /> {erro}</p>}
+      <div className={styles.stepNav}>
+        <Btn variant="ghost" onClick={onClose} disabled={saving}>Voltar</Btn>
+        <Btn onClick={salvar} disabled={saving || !sim || !obs.trim()} style={{ background: '#DC2626' }}>
+          {saving ? <Spinner size={14} /> : <i className="ti ti-ban" />} Rescindir
         </Btn>
       </div>
     </Modal>

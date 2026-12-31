@@ -380,6 +380,9 @@ def _tabela_anexo(contrato):
         linhas.append(['', '', 'Desconto', f'− {_brl(fonte.desconto)}'])
     if fonte.taxa_entrega > 0:
         linhas.append(['', '', 'Taxa de entrega', _brl(fonte.taxa_entrega)])
+    multa = getattr(fonte, 'multa_alteracao_data', 0)  # só Evento tem
+    if multa > 0:
+        linhas.append(['', '', 'Multa por alteração de data', _brl(multa)])
     linhas.append(['', '', 'TOTAL', _brl(fonte.valor_total)])
     ultima = len(linhas) - 1
 

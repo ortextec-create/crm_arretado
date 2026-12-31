@@ -343,6 +343,9 @@ class Evento(models.Model):
     sinal_pago    = models.DecimalField(max_digits=10, decimal_places=2, default=0,
                                         help_text='Valor de entrada/sinal já recebido')
 
+    # Cláusula 20ª do modelo 2027.1: entra no valor_total (e no saldo)
+    multa_alteracao_data = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+
     observacoes   = models.TextField(blank=True, default='')
     # Orientações internas para a equipe de cozinha — só sai no PDF de resumo de
     # cozinha, nunca em documento client-facing (orçamento/contrato).
@@ -379,7 +382,9 @@ class Evento(models.Model):
     # ── Financeiro ────────────────────────────────────────────────────────
     def recalcular_totais(self):
         self.subtotal   = sum(i.preco_total for i in self.itens.all())
-        self.valor_total = max(self.subtotal - self.desconto, 0) + self.taxa_entrega
+        self.valor_total = (
+            max(self.subtotal - self.desconto, 0) + self.taxa_entrega + self.multa_alteracao_data
+        )
         self.save(update_fields=['subtotal', 'valor_total', 'atualizado_em'])
 
     @property
@@ -731,6 +736,9 @@ class Contrato(models.Model):
     # 2027.1 dá direito de desistência (Cláusula 10ª, parágrafo único).
     celebrado_a_distancia = models.BooleanField(default=False)
 
+    # Parte do valor_total que é multa de alteração de data (base da multa exclui)
+    multa_alteracao_data = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+
     # ── Modelo e dados da CONTRATADA na emissão ──
     # Reimpressão, aditivo e prazos/multas usam isto, nunca a configuração atual:
     # mudar a empresa (CNPJ, prazos, percentuais) não altera contrato já assinado.
@@ -818,6 +826,7 @@ class AditivoContrato(models.Model):
     desconto_novo     = models.DecimalField(max_digits=10, decimal_places=2)
     taxa_entrega_novo = models.DecimalField(max_digits=10, decimal_places=2)
     valor_total_novo  = models.DecimalField(max_digits=10, decimal_places=2)
+    multa_alteracao_data_novo = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     itens_snapshot    = models.JSONField(default=list)
 
     # Alteração de data (ADIAMENTO.md) — nulos = aditivo só de valor
@@ -968,6 +977,8 @@ class AdiamentoEvento(models.Model):
         ('rescisao', 'Rescisão'),
         ('forca_maior', 'Força maior'),
         ('acordo_manual', 'Acordo manual'),
+        ('rescisao_empresa', 'Rescisão pela empresa'),
+        ('desistencia', 'Desistência'),
     ]
 
     evento = models.ForeignKey(Evento, on_delete=models.PROTECT, related_name='adiamentos')
@@ -984,7 +995,7 @@ class AdiamentoEvento(models.Model):
     multa_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
 
     encerrado_em = models.DateTimeField(null=True, blank=True)
-    desfecho = models.CharField(max_length=15, choices=DESFECHO_CHOICES, blank=True, default='')
+    desfecho = models.CharField(max_length=20, choices=DESFECHO_CHOICES, blank=True, default='')
     valor_pago_no_encerramento = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     valor_multa = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     valor_multa_sugerido = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
@@ -1046,6 +1057,9 @@ class RemarcacaoEvento(models.Model):
     status_novo = models.CharField(max_length=20)
     motivo = models.CharField(max_length=300)
     solicitado_por = models.CharField(max_length=10, choices=SOLICITADO_POR_CHOICES)
+    multa_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    valor_multa = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    multa_dispensada = models.BooleanField(default=False)
     criado_por = models.ForeignKey(
         'usuarios.Usuario', null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
     )
@@ -1059,3 +1073,52 @@ class RemarcacaoEvento(models.Model):
 
     def __str__(self):
         return f'{self.evento.numero}: {self.data_anterior} → {self.data_nova}'
+
+
+class RescisaoEvento(models.Model):
+    """Acerto de rescisão de evento com contrato 2027.1. Imutável."""
+
+    DESFECHO_CHOICES = [
+        ('rescisao', 'Rescisão pelo cliente'),
+        ('rescisao_empresa', 'Rescisão pela empresa'),
+        ('desistencia', 'Desistência'),
+        ('forca_maior', 'Força maior'),
+        ('acordo_manual', 'Acordo manual'),
+    ]
+
+    evento = models.OneToOneField(Evento, on_delete=models.PROTECT, related_name='rescisao')
+    contrato = models.ForeignKey(Contrato, on_delete=models.PROTECT, related_name='rescisoes')
+    adiamento = models.ForeignKey(
+        AdiamentoEvento, null=True, blank=True, on_delete=models.PROTECT, related_name='rescisoes',
+    )
+    desfecho = models.CharField(max_length=20, choices=DESFECHO_CHOICES)
+    observacao = models.TextField()
+    antecedencia_dias = models.IntegerField()
+    producao_iniciada = models.BooleanField(default=False)
+    multa_pct = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    valor_contrato = models.DecimalField(max_digits=10, decimal_places=2)
+    valor_pago = models.DecimalField(max_digits=10, decimal_places=2)
+    valor_multa = models.DecimalField(max_digits=10, decimal_places=2)
+    valor_producao = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    valor_entregue = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    valor_retido = models.DecimalField(max_digits=10, decimal_places=2)
+    valor_indenizacao = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    valor_devolucao = models.DecimalField(max_digits=10, decimal_places=2)
+    vencimento_devolucao = models.DateField(null=True, blank=True)
+    conta_pagar = models.OneToOneField(
+        'financeiro.ContaPagar', null=True, blank=True, on_delete=models.PROTECT,
+        related_name='rescisao_evento',
+    )
+    criado_por = models.ForeignKey(
+        'usuarios.Usuario', null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
+    )
+    criado_por_nome = models.CharField(max_length=150, blank=True, default='')
+    criado_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name        = 'Rescisão de Evento'
+        verbose_name_plural = 'Rescisões de Evento'
+        ordering            = ['-criado_em']
+
+    def __str__(self):
+        return f'{self.evento.numero} — {self.get_desfecho_display()}'

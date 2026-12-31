@@ -92,6 +92,8 @@ def _campos_entrada_contrato(request):
         data_pagamento_entrada=data_pagamento_entrada,
         observacao_entrada=(request.data.get('observacao_entrada') or '').strip(),
     )
+from . import rescisao as regras_2027
+from .views_rescisao import RescisaoMixin
 from .serializers import (
     LocalEventoSerializer,
     EventoListSerializer,
@@ -148,7 +150,7 @@ class LocalEventoViewSet(AuditoriaDestroyMixin, CsrfExemptMixin, viewsets.ModelV
 
 class EventoViewSet(
     AuditoriaStatusMixin, AuditoriaUpdateMixin, AuditoriaCreateMixin, AuditoriaDestroyMixin,
-    CsrfExemptMixin, viewsets.ModelViewSet,
+    RescisaoMixin, CsrfExemptMixin, viewsets.ModelViewSet,
 ):
     queryset           = Evento.objects.prefetch_related(
         'itens', 'pagamentos', 'orcamento_origem__imagens_inspiracao',
@@ -178,7 +180,7 @@ class EventoViewSet(
             'confirmar', 'iniciar_producao', 'marcar_pronto', 'entregar', 'cancelar',
             'adicionar_item', 'historico', 'gerar_contrato', 'gerar_aditivo', 'remover_imagem',
             'remarcar', 'adiar', 'retomar', 'prorrogar_adiamento', 'contato_adiamento',
-            'encerrar_adiamento',
+            'encerrar_adiamento', 'simular_rescisao', 'rescindir',
         ):
             return [IsAuthenticated()]
         return [AllowAny()]
@@ -264,6 +266,13 @@ class EventoViewSet(
         if not evento.pode_iniciar_producao:
             return Response({'detail': 'Evento não pode iniciar produção neste status.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        ate = regras_2027.desistencia_ate(evento)
+        if ate and timezone.localdate() <= ate and request.data.get('confirmar_desistencia') not in (True, 'true'):
+            return _erro(
+                'prazo_desistencia',
+                f'O cliente ainda pode desistir sem multa até {ate:%d/%m/%Y} e o contrato diz que a '
+                'produção começa depois disso.',
+            )
         de = evento.status
         evento.status = 'em_producao'
         evento.save(update_fields=['status', 'atualizado_em'])
@@ -303,6 +312,8 @@ class EventoViewSet(
         if not evento.pode_cancelar:
             return Response({'detail': 'Evento já foi entregue ou cancelado.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        if regras_2027.contrato_2027(evento):
+            return _erro('use_rescisao', 'Este evento tem contrato 2027.1 — use "Rescindir contrato".')
         de = evento.status
         evento.status = 'cancelado'
         evento.save(update_fields=['status', 'atualizado_em'])
@@ -345,6 +356,21 @@ class EventoViewSet(
             )
         voltar = em_producao and request.data.get('voltar_para_confirmado') in (True, 'true', 'True', '1', 1)
 
+        multa = None
+        if solicitado_por == 'cliente':
+            multa = regras_2027.multa_remarcacao(evento, data_nova, timezone.localdate())
+        dispensar = request.data.get('dispensar_multa') in (True, 'true')
+        if multa and not dispensar and request.data.get('confirmar_multa') not in (True, 'true'):
+            return Response({
+                'detail': 'multa_remarcacao',
+                'mensagem': (
+                    f'Alteração com pouca antecedência: multa de {multa[0]:g}% (R$ {multa[1]}), '
+                    'somada ao saldo do contrato.'
+                ),
+                'multa_pct': multa[0], 'valor_multa': multa[1],
+            }, status=status.HTTP_400_BAD_REQUEST)
+        valor_multa = multa[1] if multa and not dispensar else Decimal('0')
+
         with transaction.atomic():
             de = evento.status
             RemarcacaoEvento.objects.create(
@@ -353,6 +379,8 @@ class EventoViewSet(
                 data_nova=data_nova, hora_nova=hora_nova,
                 status_anterior=de, status_novo='confirmado' if voltar else de,
                 motivo=motivo[:300], solicitado_por=solicitado_por,
+                multa_pct=multa[0] if multa else None, valor_multa=valor_multa,
+                multa_dispensada=bool(multa and dispensar),
                 criado_por=request.user, criado_por_nome=_nome_ator(request.user),
             )
             data_anterior = evento.data_evento
@@ -363,12 +391,17 @@ class EventoViewSet(
                 evento.status = 'confirmado'
                 campos.append('status')
             evento.save(update_fields=campos)
+            if valor_multa:
+                evento.multa_alteracao_data += valor_multa
+                evento.save(update_fields=['multa_alteracao_data'])
+                evento.recalcular_totais()
             registrar(
                 request.user, LogAuditoria.ACAO_EVENTO_REMARCADO,
                 detalhes={
                     'evento_id': evento.id, 'evento_numero': evento.numero,
                     'data_anterior': str(data_anterior), 'data_nova': str(data_nova),
                     'motivo': motivo, 'solicitado_por': solicitado_por,
+                    'valor_multa': str(valor_multa), 'multa_dispensada': bool(multa and dispensar),
                 },
                 request=request,
             )
@@ -409,6 +442,20 @@ class EventoViewSet(
         multa_pct = None
         if contrato and contrato.possui_clausula_adiamento:
             multa_pct = regras_adiamento.faixa_multa_pct(antecedencia, producao, cfg)
+
+        contrato_novo = regras_2027.contrato_2027(evento)
+        if contrato_novo:
+            cfg = contrato_novo.config_emissao()
+            multa_pct = regras_adiamento.faixa_multa_pct(antecedencia, producao, cfg)
+            if solicitado_por == 'cliente':
+                if antecedencia < cfg.adiamento_antecedencia_minima_dias:
+                    return _erro(
+                        'antecedencia_insuficiente',
+                        f'O contrato exige pedido de adiamento com {cfg.adiamento_antecedencia_minima_dias} '
+                        'dias de antecedência. Com nova data definida, use Remarcar.',
+                    )
+                if evento.adiamentos.filter(solicitado_por='cliente').exists():
+                    return _erro('adiamento_unico', 'O contrato permite adiar o evento uma única vez.')
 
         with transaction.atomic():
             de = evento.status
@@ -501,6 +548,8 @@ class EventoViewSet(
         adiamento = evento.adiamento_vigente
         if not adiamento:
             return _erro('sem_adiamento', 'Este evento não tem adiamento em andamento.')
+        if regras_2027.contrato_2027(evento):
+            return _erro('sem_prorrogacao', 'O contrato 2027.1 não permite prorrogar o prazo do adiamento.')
         cfg = ConfiguracaoContrato.get()
         contrato = next(iter(evento.contratos.all()), None)
         prazo_dias = (contrato.config_emissao() if contrato else cfg).prazo_maximo_adiamento_dias
@@ -553,6 +602,8 @@ class EventoViewSet(
         adiamento = evento.adiamento_vigente
         if not adiamento:
             return _erro('sem_adiamento', 'Este evento não tem adiamento em andamento.')
+        if regras_2027.contrato_2027(evento):
+            return _erro('use_rescisao', 'Este evento tem contrato 2027.1 — use "Rescindir contrato".')
         desfecho = request.query_params.get('desfecho', 'rescisao')
         if desfecho not in ('rescisao', 'forca_maior', 'acordo_manual'):
             return _erro('desfecho_invalido', 'Desfecho inválido.')
@@ -593,6 +644,8 @@ class EventoViewSet(
         adiamento = evento.adiamento_vigente
         if not adiamento:
             return _erro('sem_adiamento', 'Este evento não tem adiamento em andamento.')
+        if regras_2027.contrato_2027(evento):
+            return _erro('use_rescisao', 'Este evento tem contrato 2027.1 — use "Rescindir contrato".')
         desfecho = request.data.get('desfecho')
         if desfecho not in ('rescisao', 'forca_maior', 'acordo_manual'):
             return _erro('desfecho_invalido', 'Desfecho inválido.')
@@ -924,6 +977,7 @@ class EventoViewSet(
             percentual_sinal=percentual_sinal,
             valor_sinal=valor_sinal,
             data_quitacao=data_quitacao,
+            multa_alteracao_data=evento.multa_alteracao_data,
             possui_clausula_adiamento=True,
             celebrado_a_distancia=request.data.get('celebrado_a_distancia') in (True, 'true'),
             **_campos_entrada_contrato(request),
@@ -1020,6 +1074,7 @@ class EventoViewSet(
             desconto_novo=evento.desconto,
             taxa_entrega_novo=evento.taxa_entrega,
             valor_total_novo=evento.valor_total,
+            multa_alteracao_data_novo=evento.multa_alteracao_data,
             itens_snapshot=itens_snapshot,
             **campos_data,
         )

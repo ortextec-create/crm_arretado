@@ -303,7 +303,29 @@ sucesso do contrato). `aditivosApi` novo em `services.js`, mesmo padrão de `con
 
 - Gerador: `eventos/pdf_contrato_2027.py` (texto do advogado, `contrato_4`). O `pdf_contrato.py` segue sendo o 2026.
 - `ConfiguracaoContrato.modelo_contrato` escolhe o modelo dos contratos novos (padrão `2026`, fora da API).
-- `Contrato.celebrado_a_distancia` é marcado na emissão; a desistência ainda não é calculada.
-- **Só ativar depois da fase 3** (acerto, adiamento, multa em cancelamento/remarcação, devolução em dias corridos).
+- `Contrato.celebrado_a_distancia` é marcado na emissão e abre o prazo de desistência.
 - Na ativação, ajustar a configuração: razão social, CNPJ, inscrição municipal, endereço (Rua),
   multa por atraso 2%, devolução 10 dias.
+
+### Fase 3 — regras (só para evento regido por contrato 2027.1)
+
+Código: `eventos/rescisao.py` (regras puras) e `eventos/views_rescisao.py`. Vale o contrato não
+cancelado mais recente do evento, inclusive o emitido do orçamento antes da conversão.
+
+- **Rescisão** (`POST /eventos/{id}/rescindir/`, simulação em `GET .../rescisao/simular/`), grava
+  `RescisaoEvento`. `cancelar/` e `adiamento/encerrar/` recusam esses eventos (`use_rescisao`).
+  - cliente: retém max(multa, produzido não entregue) + entregue, limitado ao pago;
+  - empresa: devolve o pago + `multa_rescisao_contratado_pct` do contrato;
+  - desistência (à distância, até `prazo_desistencia_dias` da 1ª assinatura): devolve tudo;
+  - força maior: retém só produção/entregue; acordo manual: valores informados.
+  - Devolução vira `ContaPagar` com vencimento em `prazo_devolucao_dias` **corridos**.
+- **Remarcação** a pedido do cliente com menos de `prazo_aviso_rescisao_dias`: multa da faixa somada
+  ao `Evento.multa_alteracao_data` (entra no `valor_total`). Pede confirmação; pode ser dispensada
+  (auditado). A base da multa nunca inclui multas anteriores.
+- **Adiamento** pelo cliente: antecedência mínima `adiamento_antecedencia_minima_dias`, uma única vez,
+  sem prorrogação.
+- **Produção** dentro do prazo de desistência só com confirmação.
+
+Pendente antes de ativar: resposta do advogado sobre contrato à distância assinado a menos de 7 dias
+do evento; decidir se multa de remarcação já cobrada é retida numa rescisão posterior (hoje não é
+somada).

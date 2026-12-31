@@ -216,7 +216,7 @@ export const eventosApi = {
   create:          (data)   => api.post('/eventos/', data),
   update:          (id, d)  => api.patch(`/eventos/${id}/`, d),
   confirmar:       (id)     => api.post(`/eventos/${id}/confirmar/`),
-  iniciarProducao: (id)     => api.post(`/eventos/${id}/iniciar-producao/`),
+  iniciarProducao: (id, data) => api.post(`/eventos/${id}/iniciar-producao/`, data),
   marcarPronto:    (id)     => api.post(`/eventos/${id}/marcar-pronto/`),
   entregar:        (id)     => api.post(`/eventos/${id}/entregar/`),
   cancelar:        (id)     => api.post(`/eventos/${id}/cancelar/`),
@@ -241,6 +241,9 @@ export const eventosApi = {
   contatoAdiamento:   (id, data) => api.post(`/eventos/${id}/adiamento/contato/`, data),
   simularEncerramento: (id, params) => api.get(`/eventos/${id}/adiamento/simular-encerramento/`, { params }),
   encerrarAdiamento:   (id, data) => api.post(`/eventos/${id}/adiamento/encerrar/`, data),
+  // Contrato 2027.1
+  simularRescisao: (id, params) => api.get(`/eventos/${id}/rescisao/simular/`, { params }),
+  rescindir:       (id, data) => api.post(`/eventos/${id}/rescindir/`, data),
   resumoCozinha:   (id, incluirImagens=false) => api.get(`/eventos/${id}/resumo-cozinha/`, {
     params: incluirImagens ? { imagens: 1 } : {}, responseType: 'blob',
   }),

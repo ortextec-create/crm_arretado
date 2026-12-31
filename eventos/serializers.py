@@ -6,6 +6,7 @@ from .models import (
     ConfiguracaoAlertaEvento, TelefoneAlertaEvento, AdiamentoEvento, RemarcacaoEvento,
 )
 from .adiamento import data_referencia_contrato
+from . import rescisao as regras_2027
 from auditoria.models import LogAuditoria
 from auditoria.utils import registrar
 
@@ -98,6 +99,7 @@ class RemarcacaoEventoSerializer(serializers.ModelSerializer):
     class Meta:
         model  = RemarcacaoEvento
         fields = [
+            'multa_pct', 'valor_multa', 'multa_dispensada',
             'id', 'origem', 'origem_display', 'adiamento',
             'data_anterior', 'hora_anterior', 'data_nova', 'hora_nova',
             'status_anterior', 'status_novo', 'motivo', 'solicitado_por',
@@ -129,6 +131,8 @@ class AdiamentoEventoSerializer(serializers.ModelSerializer):
         return (obj.limite - timezone.localdate()).days
 
     def get_prorrogacoes_restantes(self, obj):
+        if regras_2027.contrato_2027(obj.evento):
+            return 0  # 2027.1: adiamento único, sem prorrogação
         maximo = ConfiguracaoContrato.get().prorrogacoes_adiamento_max
         return max(maximo - obj.prorrogacoes, 0)
 
@@ -233,6 +237,8 @@ class EventoDetailSerializer(EventoListSerializer):
     data_original = serializers.SerializerMethodField()
     contrato_divergente = serializers.SerializerMethodField()
     contrato_divergencia = serializers.SerializerMethodField()
+    regras_2027 = serializers.SerializerMethodField()
+    desistencia_ate = serializers.SerializerMethodField()
 
     class Meta(EventoListSerializer.Meta):
         fields = EventoListSerializer.Meta.fields + [
@@ -240,7 +246,14 @@ class EventoDetailSerializer(EventoListSerializer):
             'imagens_inspiracao', 'observacoes', 'observacoes_cozinha', 'aditivos',
             'adiamento_vigente', 'adiamentos', 'remarcacoes', 'data_original',
             'contrato_divergente', 'contrato_divergencia',
+            'multa_alteracao_data', 'regras_2027', 'desistencia_ate',
         ]
+
+    def get_regras_2027(self, obj):
+        return regras_2027.contrato_2027(obj) is not None
+
+    def get_desistencia_ate(self, obj):
+        return regras_2027.desistencia_ate(obj)
 
     def get_adiamento_vigente(self, obj):
         vigente = obj.adiamento_vigente
@@ -352,7 +365,10 @@ class EventoCreateSerializer(serializers.ModelSerializer):
         # taxa_entrega/desconto podem vir no payload — recalcula valor_total
         # (mesmo padrão de OrcamentoCreateSerializer.update()); sinal_pago não
         # entra aqui, é sempre derivado de PagamentoEvento via recalcular_sinal_pago()
-        instance.valor_total = max(instance.subtotal - instance.desconto, 0) + instance.taxa_entrega
+        instance.valor_total = (
+            max(instance.subtotal - instance.desconto, 0) + instance.taxa_entrega
+            + instance.multa_alteracao_data
+        )
         instance.save()
         return instance
 

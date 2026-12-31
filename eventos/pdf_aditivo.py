@@ -151,6 +151,8 @@ def _gerar_conteudo(aditivo) -> bytes:
         table_data.append(['', '', 'Desconto', f'− {_brl(aditivo.desconto_novo)}'])
     if float(aditivo.taxa_entrega_novo) > 0:
         table_data.append(['', '', 'Taxa de entrega', _brl(aditivo.taxa_entrega_novo)])
+    if aditivo.multa_alteracao_data_novo > 0:
+        table_data.append(['', '', 'Multa por alteração de data', _brl(aditivo.multa_alteracao_data_novo)])
     table_data.append(['', '', 'TOTAL', _brl(aditivo.valor_total_novo)])
     n_total = len(table_data) - 1
 
